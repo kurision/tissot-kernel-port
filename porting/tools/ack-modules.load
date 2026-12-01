@@ -22,3 +22,8 @@ machine_dlkm.ko
 rtl8xxxu.ko
 rtw88_8821cu.ko
 mt7601u.ko
+#
+# Mobile data: the IPA v2.6L modem endpoint driver (rmnet_ipa0) and the
+# rmnet QMAP mux that netmgrd links rmnet_data0..7 onto.
+ipa2-lite.ko
+rmnet.ko
