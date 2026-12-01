@@ -3544,6 +3544,20 @@ static int mdss_dsi_cont_splash_config(struct mdss_panel_info *pinfo,
 				  MDSS_DSI_CORE_CLK, MDSS_DSI_CLK_ON);
 		mdss_dsi_read_hw_revision(ctrl_pdata);
 		mdss_dsi_read_phy_revision(ctrl_pdata);
+		/*
+		 * A bootloader that drove this controller leaves its interrupt
+		 * setup live (LK mdss_dsi_host_init() writes INT_CTRL
+		 * 0x02020202: CMD DMA, CMD MDP, video done and error
+		 * unmasked), often with error status pending. Nothing here
+		 * reprograms INT_CTRL until LINK_READY of the first unblank,
+		 * which runs after that kickoff has already enabled the shared
+		 * MDSS interrupt. Mask every source and ack its status now.
+		 */
+		MIPI_OUTP(ctrl_pdata->ctrl_base + 0x0110,
+			  DSI_INTR_CMD_DMA_DONE | DSI_INTR_CMD_MDP_DONE |
+			  DSI_INTR_VIDEO_DONE | DSI_INTR_BTA_DONE |
+			  DSI_INTR_ERROR | DSI_INTR_DYNAMIC_REFRESH_DONE);
+		wmb(); /* masked before the core clock is dropped */
 		mdss_dsi_clk_ctrl(ctrl_pdata, ctrl_pdata->dsi_clk_handle,
 				  MDSS_DSI_CORE_CLK, MDSS_DSI_CLK_OFF);
 		pinfo->panel_power_state = MDSS_PANEL_POWER_OFF;

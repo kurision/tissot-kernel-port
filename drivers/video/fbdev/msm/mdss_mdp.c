@@ -405,12 +405,20 @@ const struct irq_domain_ops mdss_irq_domain_ops = {
 static irqreturn_t mdss_irq_handler(int irq, void *ptr)
 {
 	struct mdss_data_type *mdata = ptr;
+	irqreturn_t ret = IRQ_NONE;
+	unsigned int virq;
 	u32 intr;
 
+	/*
+	 * Return IRQ_NONE whenever nothing was serviced. The line is level
+	 * triggered: a source nobody clears is taken again as soon as the
+	 * GIC unmasks it, and IRQ_HANDLED hides that from the spurious
+	 * interrupt detector, so the CPU never leaves the handler.
+	 */
 	if (!mdata)
 		return IRQ_NONE;
 	else if (!mdss_get_irq_enable_state(&mdss_mdp_hw))
-		return IRQ_HANDLED;
+		return IRQ_NONE;
 
 	intr = MDSS_REG_READ(mdata, MDSS_REG_HW_INTR_STATUS);
 
@@ -420,7 +428,9 @@ static irqreturn_t mdss_irq_handler(int irq, void *ptr)
 		u32 mdp_irq_export;
 
 		spin_lock(&mdp_lock);
-		mdata->mdss_util->irq_dispatch(MDSS_HW_MDP, irq, ptr);
+		if (mdata->mdss_util->irq_dispatch(MDSS_HW_MDP, irq, ptr) ==
+				IRQ_HANDLED)
+			ret = IRQ_HANDLED;
 		spin_unlock(&mdp_lock);
 		intr &= ~MDSS_INTR_MDP;
 
@@ -437,22 +447,30 @@ static irqreturn_t mdss_irq_handler(int irq, void *ptr)
 	}
 
 	if (intr & MDSS_INTR_DSI0) {
-		mdata->mdss_util->irq_dispatch(MDSS_HW_DSI0, irq, ptr);
+		if (mdata->mdss_util->irq_dispatch(MDSS_HW_DSI0, irq, ptr) ==
+				IRQ_HANDLED)
+			ret = IRQ_HANDLED;
 		intr &= ~MDSS_INTR_DSI0;
 	}
 
 	if (intr & MDSS_INTR_DSI1) {
-		mdata->mdss_util->irq_dispatch(MDSS_HW_DSI1, irq, ptr);
+		if (mdata->mdss_util->irq_dispatch(MDSS_HW_DSI1, irq, ptr) ==
+				IRQ_HANDLED)
+			ret = IRQ_HANDLED;
 		intr &= ~MDSS_INTR_DSI1;
 	}
 
 	if (intr & MDSS_INTR_EDP) {
-		mdata->mdss_util->irq_dispatch(MDSS_HW_EDP, irq, ptr);
+		if (mdata->mdss_util->irq_dispatch(MDSS_HW_EDP, irq, ptr) ==
+				IRQ_HANDLED)
+			ret = IRQ_HANDLED;
 		intr &= ~MDSS_INTR_EDP;
 	}
 
 	if (intr & MDSS_INTR_HDMI) {
-		mdata->mdss_util->irq_dispatch(MDSS_HW_HDMI, irq, ptr);
+		if (mdata->mdss_util->irq_dispatch(MDSS_HW_HDMI, irq, ptr) ==
+				IRQ_HANDLED)
+			ret = IRQ_HANDLED;
 		intr &= ~MDSS_INTR_HDMI;
 	}
 
@@ -460,14 +478,15 @@ static irqreturn_t mdss_irq_handler(int irq, void *ptr)
 	while (intr) {
 		irq_hw_number_t hwirq = fls(intr) - 1;
 
-		generic_handle_irq(irq_find_mapping(
-				mdata->irq_domain, hwirq));
+		virq = irq_find_mapping(mdata->irq_domain, hwirq);
+		if (virq && !generic_handle_irq(virq))
+			ret = IRQ_HANDLED;
 		intr &= ~(1 << hwirq);
 	}
 
 	mdss_mdp_hw.irq_info->irq_buzy = false;
 
-	return IRQ_HANDLED;
+	return ret;
 }
 
 static int mdss_mdp_bus_scale_register(struct mdss_data_type *mdata)
@@ -1083,10 +1102,13 @@ irqreturn_t mdss_mdp_isr(int irq, void *ptr)
 	u32 isr, mask, hist_isr, hist_mask;
 	int i, j;
 
-	/* Bypass if clock is not enabled and no export irq is requested. */
+	/*
+	 * Bypass if clock is not enabled and no export irq is requested.
+	 * Nothing is cleared on this path, so do not claim the interrupt.
+	 */
 	if (!mdata->clk_ena &&
 		!(mdata->mdp_irq_mask[0] & mdata->mdp_irq_export[0]))
-		return IRQ_HANDLED;
+		return IRQ_NONE;
 
 	for (i = 0; i < ARRAY_SIZE(mdp_intr_reg); i++) {
 		struct mdss_mdp_intr_reg reg = mdp_intr_reg[i];
@@ -2925,6 +2947,30 @@ static int __init mdss_mdp_cold_boot_setup(char *val)
 }
 early_param("mdss_mdp_cold_boot", mdss_mdp_cold_boot_setup);
 
+/*
+ * mdss_mdp_quiesce_boot_intr() - mask and ack the MDP interrupt sources
+ * the bootloader left programmed.
+ *
+ * With mdss_mdp_cold_boot the bootloader's display is not handed off,
+ * but its MDP registers stay as it left them until the first unblank
+ * reprograms the pipeline. The MDSS interrupt is one level-triggered
+ * line shared by MDP and DSI, and the first mdss_enable_irq()
+ * (video_vsync_irq_enable() at the top of the first
+ * mdss_mdp_video_display()) unmasks it at the GIC before any of that is
+ * reprogrammed. Clear the MDP side here, while probe still holds the
+ * splash power and clocks.
+ */
+static void mdss_mdp_quiesce_boot_intr(struct mdss_data_type *mdata)
+{
+	writel_relaxed(0, mdata->mdp_base + MDSS_MDP_REG_INTR_EN);
+	writel_relaxed(~0U, mdata->mdp_base + MDSS_MDP_REG_INTR_CLEAR);
+	writel_relaxed(0, mdata->mdp_base + MDSS_MDP_REG_INTR2_EN);
+	writel_relaxed(~0U, mdata->mdp_base + MDSS_MDP_REG_INTR2_CLEAR);
+	writel_relaxed(0, mdata->mdp_base + MDSS_MDP_REG_HIST_INTR_EN);
+	writel_relaxed(~0U, mdata->mdp_base + MDSS_MDP_REG_HIST_INTR_CLEAR);
+	wmb(); /* masked and acked before the splash votes are dropped */
+}
+
 static int mdss_mdp_probe(struct platform_device *pdev)
 {
 	int rc;
@@ -3170,6 +3216,7 @@ static int mdss_mdp_probe(struct platform_device *pdev)
 	}
 	if (mdss_mdp_cold_boot && num_of_display_on) {
 		pr_info("mdss_mdp: mdss_mdp_cold_boot=1, ignoring bootloader's display\n");
+		mdss_mdp_quiesce_boot_intr(mdata);
 		num_of_display_on = 0;
 		intf_sel = 0;
 	}
