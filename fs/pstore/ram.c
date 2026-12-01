@@ -776,6 +776,40 @@ static int ramoops_snap_find_logdump(struct device *dev, void *data)
 	return 1;
 }
 
+/*
+ * A ROM may format logdump as a filesystem: LineageOS mounts it as ext4
+ * /metadata, since tissot has no metadata partition. The diagnostic
+ * writers below would then race first-stage init for the exclusive open
+ * (init's mount fails with EBUSY and /metadata never appears) and, if they
+ * won, write records into the filesystem. Read the ext4 magic through a
+ * shared read-only open first, and once a filesystem is seen, keep every
+ * diagnostic writer off the partition for this boot.
+ */
+#define RAMOOPS_EXT4_MAGIC_OFFSET	(1024 + 0x38)
+#define RAMOOPS_EXT4_MAGIC		0xEF53
+static bool ramoops_logdump_is_fs;
+
+static bool ramoops_logdump_holds_fs(dev_t devt)
+{
+	loff_t pos = RAMOOPS_EXT4_MAGIC_OFFSET;
+	struct file *file;
+	__le16 magic = 0;
+	ssize_t n;
+
+	if (READ_ONCE(ramoops_logdump_is_fs))
+		return true;
+	file = bdev_file_open_by_dev(devt, BLK_OPEN_READ, NULL, NULL);
+	if (IS_ERR(file))
+		return false;
+	n = kernel_read(file, &magic, sizeof(magic), &pos);
+	fput(file);
+	if (n != sizeof(magic) || le16_to_cpu(magic) != RAMOOPS_EXT4_MAGIC)
+		return false;
+	WRITE_ONCE(ramoops_logdump_is_fs, true);
+	pr_info("DIAG: logdump holds an ext4 filesystem; diagnostic writers stay off it\n");
+	return true;
+}
+
 /* Resolved late: MMC block devices register after ramoops probes. */
 static int ramoops_snap_open_logdump(struct ramoops_snapper *s)
 {
@@ -793,6 +827,8 @@ static int ramoops_snap_open_logdump(struct ramoops_snapper *s)
 			      ramoops_snap_find_logdump);
 	if (!found)
 		return -ENODEV;
+	if (ramoops_logdump_holds_fs(found))
+		return -EPERM;
 
 	s->file = bdev_file_open_by_dev(found, BLK_OPEN_WRITE, &ramoops_snapper,
 					NULL);
@@ -1096,6 +1132,10 @@ static int ramoops_snap_thread(void *unused)
 		if (!s->file) {
 			int err = ramoops_snap_open_logdump(s);
 
+			if (err == -EPERM) {
+				/* A filesystem owns logdump: never retry. */
+				break;
+			}
 			if (err) {
 				/* Storage is not ready yet; keep waiting. */
 				wait_for_completion_interruptible_timeout(
@@ -1212,6 +1252,8 @@ static int ramoops_witness_open(void)
 			      ramoops_snap_find_logdump);
 	if (!found)
 		return -ENODEV;
+	if (ramoops_logdump_holds_fs(found))
+		return -EPERM;
 	file = bdev_file_open_by_dev(found, BLK_OPEN_READ | BLK_OPEN_WRITE,
 				     &ramoops_snapper, NULL);
 	if (IS_ERR(file))
