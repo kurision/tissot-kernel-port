@@ -1428,7 +1428,7 @@ quiet_cmd_headers_install = INSTALL $(INSTALL_HDR_PATH)/include
       cmd_headers_install = \
 	mkdir -p $(INSTALL_HDR_PATH); \
 	rsync -mrl --include='*/' --include='*\.h' --exclude='*' \
-	usr/include $(INSTALL_HDR_PATH)
+	usr/include usr/audio $(INSTALL_HDR_PATH)
 
 PHONY += headers_install
 headers_install: headers
@@ -1445,6 +1445,10 @@ ifdef HEADER_ARCH
 else
 	$(Q)$(MAKE) $(hdr-inst)=include/uapi
 	$(Q)$(MAKE) $(hdr-inst)=arch/$(SRCARCH)/include/uapi
+# CAF's compress offload ABI for the vendor audio HAL, kept apart from
+# the upstream sound/compress_*.h; Lineage puts usr/audio/include/uapi
+# ahead of usr/include.
+	$(Q)$(MAKE) $(hdr-inst)=sound/soc/msm/caf-include/uapi-audio dst=usr/audio/include/uapi
 endif
 
 ifdef CONFIG_HEADERS_INSTALL

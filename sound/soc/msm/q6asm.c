@@ -33,7 +33,7 @@
 
 #include <linux/memory.h>
 
-#include <sound/caf-compress_params.h>
+#include "caf-include/uapi-audio/sound/compress_params.h"
 
 #include <dsp/msm_audio_ion.h>
 #include <dsp/apr_audio-v2.h>
