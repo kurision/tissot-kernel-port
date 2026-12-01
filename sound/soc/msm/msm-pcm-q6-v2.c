@@ -2047,7 +2047,20 @@ static int msm_pcm_add_app_type_controls(struct snd_soc_pcm_runtime *rtd)
 	const char *capture_mixer_ctl_name	= "Audio Stream Capture";
 	const char *deviceNo		= "NN";
 	const char *suffix		= "App Type Cfg";
+	int fe_id = rtd->dai_link->id;
 	int ctl_len, ret = 0;
+
+	/*
+	 * Routing keeps app type state only for the MultiMedia and LSM front
+	 * ends (is_mm_lsm_fe_id()), so a control on any other front end
+	 * fails every get and put with "Invalid FE ID". The VoIP link
+	 * (MSM_FRONTEND_DAI_VOIP, hw:x,3) is on this platform only as a
+	 * placeholder for the donor's msm-voip-dsp, which created no app
+	 * type controls; leave it without them, as the donor did.
+	 */
+	if (fe_id > MSM_FRONTEND_DAI_MM_MAX_ID &&
+	    (fe_id < MSM_FRONTEND_DAI_LSM1 || fe_id > MSM_FRONTEND_DAI_LSM8))
+		return 0;
 
 	if (pcm->streams[SNDRV_PCM_STREAM_PLAYBACK].substream) {
 		ctl_len = strlen(playback_mixer_ctl_name) + 1 +
