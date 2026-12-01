@@ -486,25 +486,33 @@
 		qcom,msm-dai-q6-dev-id = <32773>;
 	};
 
-	/* The primary and secondary TDM ports. */
+	/*
+	 * The primary and secondary TDM ports. tissot routes no audio over TDM
+	 * and no DAI link names these, and without the CAF group node that
+	 * carries qcom,msm-cpudai-tdm-sync-mode each probe failed with -EINVAL.
+	 */
 	msm_dai_tdm_rx_0: qcom,msm-dai-q6-tdm-rx-0 {
 		compatible = "qcom,msm-dai-q6-tdm";
 		qcom,msm-cpudai-tdm-dev-id = <36864>;
+		status = "disabled";
 	};
 
 	msm_dai_tdm_tx_0: qcom,msm-dai-q6-tdm-tx-0 {
 		compatible = "qcom,msm-dai-q6-tdm";
 		qcom,msm-cpudai-tdm-dev-id = <36865>;
+		status = "disabled";
 	};
 
 	msm_dai_tdm_rx_1: qcom,msm-dai-q6-tdm-rx-1 {
 		compatible = "qcom,msm-dai-q6-tdm";
 		qcom,msm-cpudai-tdm-dev-id = <36880>;
+		status = "disabled";
 	};
 
 	msm_dai_tdm_tx_1: qcom,msm-dai-q6-tdm-tx-1 {
 		compatible = "qcom,msm-dai-q6-tdm";
 		qcom,msm-cpudai-tdm-dev-id = <36881>;
+		status = "disabled";
 	};
 
 	/* The auxiliary PCM. */
