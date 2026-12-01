@@ -843,9 +843,17 @@ struct msm_isp_event_data {
 	/*Wall clock except for buffer divert events
 	 *which use monotonic clock
 	 */
+#ifdef __KERNEL__
 	struct __kernel_v4l2_timeval timestamp;
+#else
+	struct timeval timestamp;
+#endif
 	/* Monotonic timestamp since bootup */
+#ifdef __KERNEL__
 	struct __kernel_v4l2_timeval mono_timestamp;
+#else
+	struct timeval mono_timestamp;
+#endif
 	uint32_t frame_id;
 	union {
 		/* Sent for Stats_Done event */
@@ -870,9 +878,17 @@ struct msm_isp32_event_data {
 	/*Wall clock except for buffer divert events
 	 *which use monotonic clock
 	 */
+#ifdef __KERNEL__
 	struct __kernel_v4l2_timeval timestamp;
+#else
+	struct timeval timestamp;
+#endif
 	/* Monotonic timestamp since bootup */
+#ifdef __KERNEL__
 	struct __kernel_v4l2_timeval mono_timestamp;
+#else
+	struct timeval mono_timestamp;
+#endif
 	enum msm_vfe_input_src input_intf;
 	uint32_t frame_id;
 	union {

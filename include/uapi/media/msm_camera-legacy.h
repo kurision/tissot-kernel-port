@@ -357,7 +357,11 @@ struct msm_pp_frame {
 	int            path;
 	unsigned short image_type;
 	unsigned short num_planes; /* 1 for sp */
+#ifdef __KERNEL__
 	struct __kernel_v4l2_timeval timestamp;
+#else
+	struct timeval timestamp;
+#endif
 	union {
 		struct msm_pp_frame_sp sp;
 		struct msm_pp_frame_mp mp[MAX_PLANES];
