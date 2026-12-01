@@ -15,3 +15,16 @@ config QCOM_IPA2_LITE
 	  of QCOM_Q6V5_COMMON (Y or M).
 
 	  If unsure, say N.
+
+config QCOM_IPA2_LITE_RMNET_IOCTL
+	bool "Downstream rmnet_ipa ioctls for vendor userspace"
+	depends on QCOM_IPA2_LITE
+	help
+	  Accept the private SIOCDEVPRIVATE ioctls of the downstream
+	  rmnet_ipa driver on the rmnet_ipa0 interface. The Qualcomm vendor
+	  data daemon (netmgrd) uses them to query the modem endpoint pair
+	  and to set the uplink and downlink checksum offload before it
+	  creates rmnet links. Upstream userspace (ModemManager) does not
+	  need them.
+
+	  If unsure, say N.

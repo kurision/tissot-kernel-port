@@ -2,6 +2,7 @@
 
 #include <linux/atomic.h>
 #include <linux/bitfield.h>
+#include <linux/capability.h>
 #include <linux/clk.h>
 #include <linux/dma-mapping.h>
 #include <linux/etherdevice.h>
@@ -20,9 +21,11 @@
 #include <linux/remoteproc/qcom_rproc.h>
 #include <linux/spinlock.h>
 #include <linux/sysfs.h>
+#include <linux/uaccess.h>
 
 #include "ipa-hw.h"
 #include "ipa.h"
+#include "ipa-rmnet-ioctl.h"
 
 #define IPA_FIFO_NUM_DESC		BIT(8)
 #define IPA_FIFO_IDX_MASK		(IPA_FIFO_NUM_DESC - 1)
@@ -95,6 +98,7 @@ struct ipa {
 	void *ssr_cookie;
 	void __iomem *mmio;
 	struct ipa_dma_obj system_hdr;
+	u32 rmnet_mru;
 };
 
 struct ipa_ndev {
@@ -1030,10 +1034,172 @@ drop_tx:
 	return NETDEV_TX_OK;
 }
 
+#if IS_ENABLED(CONFIG_QCOM_IPA2_LITE_RMNET_IOCTL)
+/*
+ * Uplink: a 4-byte QMAP header, or QMAP plus the 4-byte MAPv4 checksum
+ * header when the IPA computes the uplink checksum. The checksum metadata
+ * offset is in 4-byte words, so it points past the QMAP header.
+ */
+static void ipa_modem_set_egress_csum(struct ipa *ipa, bool csum)
+{
+	u32 hdr = csum ? 8 : 4;
+	u32 cfg = 0;
+
+	if (csum)
+		cfg = FIELD_PREP(IPA_EP_CFG_CS_OFFLOAD_EN_BMSK, 1) |
+		      FIELD_PREP(IPA_EP_CFG_CS_METADATA_HDR_OFFSET_BMSK, 1);
+
+	rmw32(ipa->mmio + REG_IPA_EP_HDR(EP_TX), IPA_EP_HDR_LEN_BMSK, hdr);
+	iowrite32(cfg, ipa->mmio + REG_IPA_EP_CFG(EP_TX));
+}
+
+/* Downlink: the IPA appends the MAPv4 checksum trailer to each packet. */
+static void ipa_modem_set_ingress_csum(struct ipa *ipa, bool csum)
+{
+	u32 cfg = csum ? FIELD_PREP(IPA_EP_CFG_CS_OFFLOAD_EN_BMSK, 2) : 0;
+
+	iowrite32(cfg, ipa->mmio + REG_IPA_EP_CFG(EP_RX));
+}
+
+static int ipa_ndev_ext_ioctl(struct net_device *ndev, struct ipa *ipa,
+			      void __user *data)
+{
+	struct rmnet_ioctl_extended_s ext;
+	bool reply = true;
+
+	if (copy_from_user(&ext, data, sizeof(ext)))
+		return -EFAULT;
+
+	switch (ext.extended_ioctl) {
+	case RMNET_IOCTL_GET_SUPPORTED_FEATURES:
+		ext.u.data = RMNET_IOCTL_FEAT_NOTIFY_MUX_CHANNEL |
+			     RMNET_IOCTL_FEAT_SET_EGRESS_DATA_FORMAT |
+			     RMNET_IOCTL_FEAT_SET_INGRESS_DATA_FORMAT;
+		break;
+	case RMNET_IOCTL_SET_MRU:
+		ipa->rmnet_mru = ext.u.data;
+		reply = false;
+		break;
+	case RMNET_IOCTL_GET_MRU:
+		ext.u.data = ipa->rmnet_mru;
+		break;
+	case RMNET_IOCTL_GET_SG_SUPPORT:
+		ext.u.data = 0;
+		break;
+	case RMNET_IOCTL_GET_EPID:
+		/* The only embedded data port the modem knows for this IPA */
+		ext.u.data = 1;
+		break;
+	case RMNET_IOCTL_GET_EP_PAIR:
+		/* IPA consumes the AP uplink pipe and produces the downlink one */
+		ext.u.ipa_ep_pair.consumer_pipe_num = EP_TX;
+		ext.u.ipa_ep_pair.producer_pipe_num = EP_RX;
+		break;
+	case RMNET_IOCTL_GET_DRIVER_NAME:
+		memset(ext.u.if_name, 0, sizeof(ext.u.if_name));
+		strscpy((char *)ext.u.if_name, ndev->name, sizeof(ext.u.if_name));
+		break;
+	case RMNET_IOCTL_ADD_MUX_CHANNEL:
+		/*
+		 * Mux channels only matter for IPA filtering and routing
+		 * rules, which this driver does not install: every QMAP
+		 * frame goes to the one modem pipe pair.
+		 */
+		reply = false;
+		break;
+	case RMNET_IOCTL_SET_EGRESS_DATA_FORMAT:
+		ipa_modem_set_egress_csum(ipa, ext.u.data &
+					  RMNET_IOCTL_EGRESS_FORMAT_CHECKSUM);
+		if (ext.u.data & RMNET_IOCTL_EGRESS_FORMAT_AGGREGATION)
+			netdev_info(ndev, "uplink aggregation not supported, sending single frames\n");
+		reply = false;
+		break;
+	case RMNET_IOCTL_SET_INGRESS_DATA_FORMAT:
+		ipa_modem_set_ingress_csum(ipa, ext.u.data &
+					   RMNET_IOCTL_INGRESS_FORMAT_CHECKSUM);
+		/*
+		 * Downlink aggregation stays off: the receive buffers hold
+		 * one packet. rmnet deaggregation copes with single frames.
+		 */
+		if (ext.u.data & RMNET_IOCTL_INGRESS_FORMAT_AGG_DATA)
+			netdev_info(ndev, "downlink aggregation (%u bytes, %u packets) not supported\n",
+				    ext.u.ingress_format.agg_size,
+				    ext.u.ingress_format.agg_count);
+		reply = false;
+		break;
+	case RMNET_IOCTL_SET_AGGREGATION_COUNT:
+	case RMNET_IOCTL_GET_AGGREGATION_COUNT:
+	case RMNET_IOCTL_SET_AGGREGATION_SIZE:
+	case RMNET_IOCTL_GET_AGGREGATION_SIZE:
+	case RMNET_IOCTL_FLOW_CONTROL:
+	case RMNET_IOCTL_GET_DFLT_CONTROL_CHANNEL:
+	case RMNET_IOCTL_GET_HWSW_MAP:
+	case RMNET_IOCTL_SET_RX_HEADROOM:
+		reply = false;
+		break;
+	default:
+		return -EINVAL;
+	}
+
+	if (reply && copy_to_user(data, &ext, sizeof(ext)))
+		return -EFAULT;
+
+	return 0;
+}
+
+static int ipa_ndev_siocdevprivate(struct net_device *ndev, struct ifreq *ifr,
+				   void __user *data, int cmd)
+{
+	struct ipa_ndev *ipa_ndev = netdev_priv(ndev);
+	struct ipa *ipa = ipa_ndev->rx->ipa;
+	struct rmnet_ioctl_data_s ioctl_data = {};
+
+	if (ndev != ipa->modem)
+		return -EOPNOTSUPP;
+
+	/* The core does not check privileges for SIOCDEVPRIVATE */
+	if (!ns_capable(dev_net(ndev)->user_ns, CAP_NET_ADMIN))
+		return -EPERM;
+
+	switch (cmd) {
+	case RMNET_IOCTL_SET_LLP_ETHERNET:
+	case RMNET_IOCTL_SET_QOS_ENABLE:
+		return -EINVAL;
+	case RMNET_IOCTL_SET_LLP_IP:
+	case RMNET_IOCTL_SET_QOS_DISABLE:
+	case RMNET_IOCTL_OPEN:
+	case RMNET_IOCTL_CLOSE:
+	case RMNET_IOCTL_FLOW_ENABLE:
+	case RMNET_IOCTL_FLOW_DISABLE:
+	case RMNET_IOCTL_FLOW_SET_HNDL:
+		return 0;
+	case RMNET_IOCTL_GET_LLP:
+	case RMNET_IOCTL_GET_OPMODE:
+		ioctl_data.u.operation_mode = RMNET_MODE_LLP_IP;
+		break;
+	case RMNET_IOCTL_GET_QOS:
+		ioctl_data.u.operation_mode = RMNET_MODE_NONE;
+		break;
+	case RMNET_IOCTL_EXTENDED:
+		return ipa_ndev_ext_ioctl(ndev, ipa, data);
+	default:
+		return -EOPNOTSUPP;
+	}
+
+	if (copy_to_user(data, &ioctl_data, sizeof(ioctl_data)))
+		return -EFAULT;
+
+	return 0;
+}
+#endif
+
 static const struct net_device_ops ipa_ndev_ops = {
 	.ndo_open = ipa_ndev_open,
 	.ndo_stop = ipa_ndev_stop,
 	.ndo_start_xmit = ipa_ndev_start_xmit,
+#if IS_ENABLED(CONFIG_QCOM_IPA2_LITE_RMNET_IOCTL)
+	.ndo_siocdevprivate = ipa_ndev_siocdevprivate,
+#endif
 };
 
 static void ipa_ndev_setup(struct net_device *ndev)
