@@ -102,10 +102,23 @@ jobs:
           PREV=$(gh release list --exclude-drafts --limit 20 --json tagName --jq '.[].tagName' |
             grep -vx "$TAG" | head -1 || true)
           if [ -n "$PREV" ]; then
+            CHANGES="$RUNNER_TEMP/changes.md"
+            gh api --paginate "repos/$GITHUB_REPOSITORY/compare/$PREV...$TAG" \
+              --jq '.commits[] | "- " + (.commit.message | split("\n")[0]) + " (" + .sha[0:12] + ")"' \
+              > "$CHANGES"
+            TOTAL=$(wc -l < "$CHANGES")
             {
               printf '\n## Changes since %s\n\n' "$PREV"
-              gh api --paginate "repos/$GITHUB_REPOSITORY/compare/$PREV...$TAG" \
-                --jq '.commits[] | "- " + (.commit.message | split("\n")[0]) + " (" + .sha[0:12] + ")"'
+              # GitHub rejects release bodies over 125000 characters, and an
+              # LTS merge brings thousands of commits: list the newest 400
+              # (the compare API returns oldest first) and link the rest.
+              if [ "$(wc -c < "$CHANGES")" -gt 100000 ]; then
+                tail -n 400 "$CHANGES"
+                printf '\n%d earlier commits not listed (LTS merges); see the full changelog.\n' \
+                  "$((TOTAL - 400))"
+              else
+                cat "$CHANGES"
+              fi
               printf '\n**Full changelog**: https://github.com/%s/compare/%s...%s\n' "$GITHUB_REPOSITORY" "$PREV" "$TAG"
             } >> "$NOTES"
           fi
