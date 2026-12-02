@@ -21,6 +21,7 @@ obj-$(CONFIG_QCOM_COINCELL)	+= qcom-coincell.o
 obj-$(CONFIG_QCOM_FASTRPC)	+= fastrpc.o
 CFLAGS_qseecom.o += -Wno-missing-prototypes
 obj-$(CONFIG_QSEECOM)		+= qseecom.o
+obj-$(CONFIG_QCOM_SENSORS_SSC)	+= qcom-sensors-ssc.o
 obj-$(CONFIG_SENSORS_BH1770)	+= bh1770glc.o
 obj-$(CONFIG_SENSORS_APDS990X)	+= apds990x.o
 obj-$(CONFIG_ENCLOSURE_SERVICES) += enclosure.o
