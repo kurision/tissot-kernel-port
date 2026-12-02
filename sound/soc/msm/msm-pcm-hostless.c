@@ -13,19 +13,25 @@
 
 #define DRV_NAME "msm-pcm-hostless"
 
-static int msm_pcm_hostless_prepare(struct snd_soc_component *component, struct snd_pcm_substream *substream)
+/*
+ * A hostless stream moves no data through the CPU, so it does not need the
+ * CPU latency request the PCM core makes for every stream. The core adds the
+ * request in snd_pcm_do_prepare() after the component prepare callbacks run,
+ * so drop it when the stream starts.
+ */
+static int msm_pcm_hostless_trigger(struct snd_soc_component *component,
+				    struct snd_pcm_substream *substream,
+				    int cmd)
 {
-	if (!substream) {
-		pr_err("%s: invalid params\n", __func__);
-		return -EINVAL;
-	}
-	cpu_latency_qos_remove_request(&substream->latency_pm_qos_req);
+	if (cmd == SNDRV_PCM_TRIGGER_START &&
+	    cpu_latency_qos_request_active(&substream->latency_pm_qos_req))
+		cpu_latency_qos_remove_request(&substream->latency_pm_qos_req);
 	return 0;
 }
 
 static struct snd_soc_component_driver msm_soc_hostless_component = {
 	.name		= DRV_NAME,
-	.prepare	= msm_pcm_hostless_prepare,
+	.trigger	= msm_pcm_hostless_trigger,
 };
 
 static int msm_pcm_hostless_probe(struct platform_device *pdev)
