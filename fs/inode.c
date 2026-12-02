@@ -940,9 +940,14 @@ static enum lru_status inode_lru_isolate(struct list_head *item,
 	if (!spin_trylock(&inode->i_lock))
 		return LRU_SKIP;
 
-	/* Another walker is dropping its page cache, leave it to that one */
 	trace_android_vh_inode_lru_isolate(inode, &skip);
-	if (skip || (inode->i_state & I_LRU_ISOLATING)) {
+	if (skip) {
+		spin_unlock(&inode->i_lock);
+		return LRU_SKIP;
+	}
+
+	/* Another walker is dropping its page cache, leave it to that one */
+	if (inode->i_state & I_LRU_ISOLATING) {
 		spin_unlock(&inode->i_lock);
 		return LRU_SKIP;
 	}
@@ -990,7 +995,7 @@ static enum lru_status inode_lru_isolate(struct list_head *item,
 		spin_lock(&inode->i_lock);
 		/* The walk restarts here: don't retry leftovers right away */
 		if (!mapping_empty(&inode->i_data))
-			inode_state_set(inode, I_REFERENCED);
+			inode->i_state |= I_REFERENCED;
 		inode_unpin_lru_isolating(inode);
 		spin_unlock(&inode->i_lock);
 		return LRU_RETRY;

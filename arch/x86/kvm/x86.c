@@ -13593,6 +13593,8 @@ void kvm_vcpu_reset(struct kvm_vcpu *vcpu, bool init_event)
 	 * in Real Mode or Unpaged Protected Mode, and micro-optimizing those
 	 * paths are not worth the risk of running with a stale MMU context.
 	 */
+#ifndef __PKVM_HYP__
+	/* The host will reset kvm mmu context. */
 	kvm_mmu_reset_context(vcpu);
 #endif
 

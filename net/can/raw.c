@@ -85,7 +85,6 @@ struct raw_sock {
 	struct sock sk;
 	struct net_device *dev;
 	netdevice_tracker dev_tracker;
-	struct net_device *bind_dev; /* hint for raw_notify(), no reference */
 	struct list_head notifier;
 	int ifindex;
 	unsigned int bound:1;
@@ -221,7 +220,6 @@ static int raw_enable_filters(struct net *net, struct net_device *dev,
 	int i;
 
 	for (i = 0; i < count; i++) {
-		cond_resched();
 		err = can_rx_register(net, dev, filter[i].can_id,
 				      filter[i].can_mask,
 				      raw_rcv, sk, "raw", sk);
@@ -256,11 +254,9 @@ static void raw_disable_filters(struct net *net, struct net_device *dev,
 {
 	int i;
 
-	for (i = 0; i < count; i++) {
+	for (i = 0; i < count; i++)
 		can_rx_unregister(net, dev, filter[i].can_id,
 				  filter[i].can_mask, raw_rcv, sk);
-		cond_resched();
-	}
 }
 
 static inline void raw_disable_errfilter(struct net *net,
@@ -305,31 +301,16 @@ static void raw_notify(struct raw_sock *ro, unsigned long msg,
 		       struct net_device *dev)
 {
 	struct sock *sk = &ro->sk;
-	struct net_device *bind_dev;
 
 	if (!net_eq(dev_net(dev), sock_net(sk)))
 		return;
 
-	if (msg == NETDEV_DOWN)
-		smp_mb(); /* IFF_UP is cleared before, pairs with raw_bind() */
-
-	/* Lockless fast path, ro->bind_dev covers a concurrent bind().
-	 * Read it before ro->dev, pairs with smp_store_release() in
-	 * raw_bind(). A stale ro->bind_dev only costs a lock_sock().
-	 */
-	bind_dev = smp_load_acquire(&ro->bind_dev);
-	if (READ_ONCE(ro->dev) != dev &&
-	    (msg != NETDEV_UNREGISTER || bind_dev != dev))
+	if (ro->dev != dev)
 		return;
 
 	switch (msg) {
 	case NETDEV_UNREGISTER:
 		lock_sock(sk);
-		if (ro->dev != dev) {
-			release_sock(sk);
-			break;
-		}
-
 		/* remove current filters & unregister */
 		if (ro->bound) {
 			raw_disable_allfilters(dev_net(dev), dev, sk);
@@ -341,13 +322,13 @@ static void raw_notify(struct raw_sock *ro, unsigned long msg,
 
 		ro->ifindex = 0;
 		ro->bound = 0;
-		WRITE_ONCE(ro->dev, NULL);
+		ro->dev = NULL;
 		ro->count = 0;
+		release_sock(sk);
 
 		sk->sk_err = ENODEV;
 		if (!sock_flag(sk, SOCK_DEAD))
 			sk_error_report(sk);
-		release_sock(sk);
 		break;
 
 	case NETDEV_DOWN:
@@ -396,7 +377,6 @@ static int raw_init(struct sock *sk)
 	ro->bound            = 0;
 	ro->ifindex          = 0;
 	ro->dev              = NULL;
-	ro->bind_dev         = NULL;
 
 	/* set default filter to single entry dfilter */
 	ro->dfilter.can_id   = 0;
@@ -447,15 +427,13 @@ static int raw_release(struct socket *sock)
 	list_del(&ro->notifier);
 	spin_unlock(&raw_notifier_lock);
 
+	rtnl_lock();
 	lock_sock(sk);
 
-	/* remove current filters & unregister
-	 * the tracked reference ro->dev keeps the device's receive lists
-	 * accessible, even after a namespace change
-	 */
+	/* remove current filters & unregister */
 	if (ro->bound) {
 		if (ro->dev) {
-			raw_disable_allfilters(net, ro->dev, sk);
+			raw_disable_allfilters(dev_net(ro->dev), ro->dev, sk);
 			netdev_put(ro->dev, &ro->dev_tracker);
 		} else {
 			raw_disable_allfilters(net, NULL, sk);
@@ -474,6 +452,7 @@ static int raw_release(struct socket *sock)
 	sock->sk = NULL;
 
 	release_sock(sk);
+	rtnl_unlock();
 
 	sock_prot_inuse_add(net, sk->sk_prot, -1);
 	sock_put(sk);
@@ -496,25 +475,14 @@ static int raw_bind(struct socket *sock, struct sockaddr *uaddr, int len)
 	if (addr->can_family != AF_CAN)
 		return -EINVAL;
 
-	/* lock_sock() serializes the binding with raw_notify() */
+	rtnl_lock();
 	lock_sock(sk);
 
 	if (ro->bound && addr->can_ifindex == ro->ifindex)
 		goto out;
 
 	if (addr->can_ifindex) {
-		/* Publish the device inside the RCU section of the lookup:
-		 * When it is unlisted concurrently, either raw_notify() sees
-		 * ro->bind_dev after synchronize_net() or the lookup fails.
-		 */
-		rcu_read_lock();
-		dev = dev_get_by_index_rcu(sock_net(sk), addr->can_ifindex);
-		if (dev) {
-			dev_hold(dev);
-			/* pairs with smp_load_acquire() in raw_notify() */
-			smp_store_release(&ro->bind_dev, dev);
-		}
-		rcu_read_unlock();
+		dev = dev_get_by_index(sock_net(sk), addr->can_ifindex);
 		if (!dev) {
 			err = -ENODEV;
 			goto out;
@@ -523,6 +491,9 @@ static int raw_bind(struct socket *sock, struct sockaddr *uaddr, int len)
 			err = -ENODEV;
 			goto out_put_dev;
 		}
+
+		if (!(dev->flags & IFF_UP))
+			notify_enetdown = 1;
 
 		ifindex = dev->ifindex;
 
@@ -542,7 +513,7 @@ static int raw_bind(struct socket *sock, struct sockaddr *uaddr, int len)
 		if (ro->bound) {
 			/* unregister old filters */
 			if (ro->dev) {
-				raw_disable_allfilters(sock_net(sk),
+				raw_disable_allfilters(dev_net(ro->dev),
 						       ro->dev, sk);
 				/* drop reference to old ro->dev */
 				netdev_put(ro->dev, &ro->dev_tracker);
@@ -553,31 +524,23 @@ static int raw_bind(struct socket *sock, struct sockaddr *uaddr, int len)
 		ro->ifindex = ifindex;
 		ro->bound = 1;
 		/* bind() ok -> hold a reference for new ro->dev */
-		WRITE_ONCE(ro->dev, dev);
+		ro->dev = dev;
 		if (ro->dev)
 			netdev_hold(ro->dev, &ro->dev_tracker, GFP_KERNEL);
-
-		if (dev) {
-			/* Either raw_notify() sees ro->dev on NETDEV_DOWN or
-			 * we see the cleared IFF_UP, pairs with raw_notify()
-			 */
-			smp_mb();
-			if (!(READ_ONCE(dev->flags) & IFF_UP))
-				notify_enetdown = 1;
-		}
 	}
 
 out_put_dev:
-	/* remove reference from the device lookup */
+	/* remove potential reference from dev_get_by_index() */
 	dev_put(dev);
 out:
+	release_sock(sk);
+	rtnl_unlock();
+
 	if (notify_enetdown) {
 		sk->sk_err = ENETDOWN;
 		if (!sock_flag(sk, SOCK_DEAD))
 			sk_error_report(sk);
 	}
-
-	release_sock(sk);
 
 	return err;
 }
@@ -600,36 +563,58 @@ static int raw_getname(struct socket *sock, struct sockaddr *uaddr,
 }
 
 static int raw_setsockopt_locked(struct socket *sock, int optname,
-				 const void *val, struct can_filter *filter,
-				 int count)
+				 sockptr_t optval, unsigned int optlen)
 {
 	struct sock *sk = sock->sk;
 	struct raw_sock *ro = raw_sk(sk);
+	struct can_filter *filter = NULL;  /* dyn. alloc'ed filters */
+	struct can_filter sfilter;         /* single filter */
 	struct net_device *dev = NULL;
-	can_err_mask_t err_mask;
+	can_err_mask_t err_mask = 0;
+	int count = 0;
 	int flag;
 	int err = 0;
 
 	switch (optname) {
 	case CAN_RAW_FILTER:
-		/* @filter has been copied by raw_setsockopt(). It is linked
-		 * to the socket on success and freed by the caller on error.
-		 *
-		 * The reg_state check is only a shortcut: On a concurrent
-		 * unregistration or namespace change raw_notify() waits for
-		 * lock_sock() and removes the filters set here.
-		 */
+		if (optlen % sizeof(struct can_filter) != 0)
+			return -EINVAL;
+
+		if (optlen > CAN_RAW_FILTER_MAX * sizeof(struct can_filter))
+			return -EINVAL;
+
+		count = optlen / sizeof(struct can_filter);
+
+		if (count > 1) {
+			/* filter does not fit into dfilter => alloc space */
+			filter = memdup_sockptr(optval, optlen);
+			if (IS_ERR(filter))
+				return PTR_ERR(filter);
+		} else if (count == 1) {
+			if (copy_from_sockptr(&sfilter, optval, sizeof(sfilter)))
+				return -EFAULT;
+		}
+
 		dev = ro->dev;
-		if (ro->bound && dev &&
-		    READ_ONCE(dev->reg_state) != NETREG_REGISTERED)
+		if (ro->bound && dev && dev->reg_state != NETREG_REGISTERED) {
+			if (count > 1)
+				kfree(filter);
 			return -ENODEV;
+		}
 
 		if (ro->bound) {
 			/* (try to) register the new filters */
-			err = raw_enable_filters(sock_net(sk), dev, sk, filter,
-						 count);
-			if (err)
+			if (count == 1)
+				err = raw_enable_filters(sock_net(sk), dev, sk,
+							 &sfilter, 1);
+			else
+				err = raw_enable_filters(sock_net(sk), dev, sk,
+							 filter, count);
+			if (err) {
+				if (count > 1)
+					kfree(filter);
 				return err;
+			}
 
 			/* remove old filter registrations */
 			raw_disable_filters(sock_net(sk), dev, sk, ro->filter,
@@ -643,7 +628,7 @@ static int raw_setsockopt_locked(struct socket *sock, int optname,
 		/* link new filters to the socket */
 		if (count == 1) {
 			/* copy filter data for single filter */
-			ro->dfilter = *filter;
+			ro->dfilter = sfilter;
 			filter = &ro->dfilter;
 		}
 		ro->filter = filter;
@@ -651,12 +636,16 @@ static int raw_setsockopt_locked(struct socket *sock, int optname,
 		break;
 
 	case CAN_RAW_ERR_FILTER:
-		err_mask = *(const can_err_mask_t *)val & CAN_ERR_MASK;
+		if (optlen != sizeof(err_mask))
+			return -EINVAL;
 
-		/* lockless shortcut, see CAN_RAW_FILTER */
+		if (copy_from_sockptr(&err_mask, optval, optlen))
+			return -EFAULT;
+
+		err_mask &= CAN_ERR_MASK;
+
 		dev = ro->dev;
-		if (ro->bound && dev &&
-		    READ_ONCE(dev->reg_state) != NETREG_REGISTERED)
+		if (ro->bound && dev && dev->reg_state != NETREG_REGISTERED)
 			return -ENODEV;
 
 		/* remove current error mask */
@@ -678,15 +667,31 @@ static int raw_setsockopt_locked(struct socket *sock, int optname,
 		break;
 
 	case CAN_RAW_LOOPBACK:
-		ro->loopback = !!*(const int *)val;
+		if (optlen != sizeof(flag))
+			return -EINVAL;
+
+		if (copy_from_sockptr(&flag, optval, optlen))
+			return -EFAULT;
+
+		ro->loopback = !!flag;
 		break;
 
 	case CAN_RAW_RECV_OWN_MSGS:
-		ro->recv_own_msgs = !!*(const int *)val;
+		if (optlen != sizeof(flag))
+			return -EINVAL;
+
+		if (copy_from_sockptr(&flag, optval, optlen))
+			return -EFAULT;
+
+		ro->recv_own_msgs = !!flag;
 		break;
 
 	case CAN_RAW_FD_FRAMES:
-		flag = *(const int *)val;
+		if (optlen != sizeof(flag))
+			return -EINVAL;
+
+		if (copy_from_sockptr(&flag, optval, optlen))
+			return -EFAULT;
 
 		/* Enabling CAN XL includes CAN FD */
 		if (ro->xl_frames && !flag)
@@ -696,7 +701,13 @@ static int raw_setsockopt_locked(struct socket *sock, int optname,
 		break;
 
 	case CAN_RAW_XL_FRAMES:
-		ro->xl_frames = !!*(const int *)val;
+		if (optlen != sizeof(flag))
+			return -EINVAL;
+
+		if (copy_from_sockptr(&flag, optval, optlen))
+			return -EFAULT;
+
+		ro->xl_frames = !!flag;
 
 		/* Enabling CAN XL includes CAN FD */
 		if (ro->xl_frames)
@@ -704,7 +715,11 @@ static int raw_setsockopt_locked(struct socket *sock, int optname,
 		break;
 
 	case CAN_RAW_XL_VCID_OPTS:
-		memcpy(&ro->raw_vcid_opts, val, sizeof(ro->raw_vcid_opts));
+		if (optlen != sizeof(ro->raw_vcid_opts))
+			return -EINVAL;
+
+		if (copy_from_sockptr(&ro->raw_vcid_opts, optval, optlen))
+			return -EFAULT;
 
 		/* prepare 32 bit values for handling in hot path */
 		ro->tx_vcid_shifted = ro->raw_vcid_opts.tx_vcid << CANXL_VCID_OFFSET;
@@ -713,7 +728,13 @@ static int raw_setsockopt_locked(struct socket *sock, int optname,
 		break;
 
 	case CAN_RAW_JOIN_FILTERS:
-		ro->join_filters = !!*(const int *)val;
+		if (optlen != sizeof(flag))
+			return -EINVAL;
+
+		if (copy_from_sockptr(&flag, optval, optlen))
+			return -EFAULT;
+
+		ro->join_filters = !!flag;
 		break;
 
 	default:
@@ -726,83 +747,18 @@ static int raw_setsockopt(struct socket *sock, int level, int optname,
 			  sockptr_t optval, unsigned int optlen)
 {
 	struct sock *sk = sock->sk;
-	struct can_filter *filter = NULL;  /* dyn. alloc'ed filters */
-	struct can_filter sfilter;         /* single filter */
-	union {
-		can_err_mask_t err_mask;
-		int flag;
-		struct can_raw_vcid_options vcid_opts;
-	} val;
-	unsigned int size = 0;
-	int count = 0;
 	int err;
 
 	if (level != SOL_CAN_RAW)
 		return -EINVAL;
 
-	/* Copy the option values from user space before lock_sock(), so a
-	 * stalled copy can not block raw_notify() waiting for lock_sock()
-	 * under RTNL.
-	 */
-	switch (optname) {
-	case CAN_RAW_FILTER:
-		if (optlen % sizeof(struct can_filter) != 0)
-			return -EINVAL;
-
-		if (optlen > CAN_RAW_FILTER_MAX * sizeof(struct can_filter))
-			return -EINVAL;
-
-		count = optlen / sizeof(struct can_filter);
-
-		if (count > 1) {
-			/* filter does not fit into dfilter => alloc space */
-			filter = memdup_sockptr(optval, optlen);
-			if (IS_ERR(filter))
-				return PTR_ERR(filter);
-		} else if (count == 1) {
-			if (copy_from_sockptr(&sfilter, optval, sizeof(sfilter)))
-				return -EFAULT;
-			filter = &sfilter;
-		}
-		break;
-
-	case CAN_RAW_ERR_FILTER:
-		size = sizeof(val.err_mask);
-		break;
-
-	case CAN_RAW_XL_VCID_OPTS:
-		size = sizeof(val.vcid_opts);
-		break;
-
-	case CAN_RAW_LOOPBACK:
-	case CAN_RAW_RECV_OWN_MSGS:
-	case CAN_RAW_FD_FRAMES:
-	case CAN_RAW_XL_FRAMES:
-	case CAN_RAW_JOIN_FILTERS:
-		size = sizeof(val.flag);
-		break;
-
-	default:
-		return -ENOPROTOOPT;
-	}
-
-	if (size) {
-		if (optlen != size)
-			return -EINVAL;
-
-		if (copy_from_sockptr(&val, optval, size))
-			return -EFAULT;
-	}
-
+	rtnl_lock();
 	lock_sock(sk);
 
-	err = raw_setsockopt_locked(sock, optname, &val, filter, count);
+	err = raw_setsockopt_locked(sock, optname, optval, optlen);
 
 	release_sock(sk);
-
-	/* on error free the filters allocated for CAN_RAW_FILTER above */
-	if (err && count > 1)
-		kfree(filter);
+	rtnl_unlock();
 
 	return err;
 }
@@ -825,39 +781,28 @@ static int raw_getsockopt(struct socket *sock, int level, int optname,
 
 	switch (optname) {
 	case CAN_RAW_FILTER: {
-		struct can_filter *filter = NULL;
-		int fsize = 0;
 		int err = 0;
 
 		lock_sock(sk);
 		if (ro->count > 0) {
-			fsize = ro->count * sizeof(struct can_filter);
+			int fsize = ro->count * sizeof(struct can_filter);
 
 			/* user space buffer to small for filter list? */
 			if (len < fsize) {
 				/* return -ERANGE and needed space in optlen */
 				err = -ERANGE;
+				if (put_user(fsize, optlen))
+					err = -EFAULT;
 			} else {
 				if (len > fsize)
 					len = fsize;
-				/* copy to user space after release_sock() */
-				filter = kmemdup(ro->filter, len, GFP_KERNEL);
-				if (!filter)
-					err = -ENOMEM;
+				if (copy_to_user(optval, ro->filter, len))
+					err = -EFAULT;
 			}
 		} else {
 			len = 0;
 		}
 		release_sock(sk);
-
-		if (err == -ERANGE) {
-			if (put_user(fsize, optlen))
-				err = -EFAULT;
-		} else if (filter) {
-			if (copy_to_user(optval, filter, len))
-				err = -EFAULT;
-			kfree(filter);
-		}
 
 		if (!err)
 			err = put_user(len, optlen);

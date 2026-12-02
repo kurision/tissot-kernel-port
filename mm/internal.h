@@ -438,6 +438,7 @@ static inline vm_fault_t vmf_anon_prepare(struct vm_fault *vmf)
 }
 
 vm_fault_t do_swap_page(struct vm_fault *vmf);
+vm_fault_t handle_pte_fault(struct vm_fault *vmf);
 void folio_rotate_reclaimable(struct folio *folio);
 bool __folio_end_writeback(struct folio *folio);
 void deactivate_file_folio(struct folio *folio);
@@ -466,6 +467,34 @@ static inline void force_page_cache_readahead(struct address_space *mapping,
 {
 	DEFINE_READAHEAD(ractl, file, &file->f_ra, mapping, index);
 	force_page_cache_ra(&ractl, nr_to_read);
+}
+
+/*
+ * Take two page table locks at the same level in address order such that
+ * we cannot deadlock.
+ */
+static inline void double_pt_lock(spinlock_t *ptl1, spinlock_t *ptl2)
+	__acquires(ptl1)
+	__acquires(ptl2)
+{
+	if (ptl1 > ptl2)
+		swap(ptl1, ptl2);
+	spin_lock(ptl1);
+	if (ptl1 != ptl2)
+		spin_lock_nested(ptl2, SINGLE_DEPTH_NESTING);
+	else
+		__acquire(ptl2);
+}
+
+static inline void double_pt_unlock(spinlock_t *ptl1, spinlock_t *ptl2)
+	__releases(ptl1)
+	__releases(ptl2)
+{
+	spin_unlock(ptl1);
+	if (ptl1 != ptl2)
+		spin_unlock(ptl2);
+	else
+		__release(ptl2);
 }
 
 unsigned find_lock_entries(struct address_space *mapping, pgoff_t *start,
@@ -595,8 +624,6 @@ struct alloc_context {
 	 */
 	enum zone_type highest_zoneidx;
 	bool spread_dirty_pages;
-	/* Set by __alloc_pages_slowpath() before reclaim and compaction */
-	unsigned int reclaim_compact_order;
 };
 
 /*
@@ -912,15 +939,7 @@ struct compact_control {
  * immediately when one is created during the free path.
  */
 struct capture_control {
-	struct zone *zone;
-	int migratetype;
-	/*
-	 * Allocation request order. May differ from the compaction
-	 * order: defrag_mode promotes sub-block allocations to
-	 * pageblock-order compaction; capture still matches at the
-	 * original allocation order so prep_new_page() is consistent.
-	 */
-	int order;
+	struct compact_control *cc;
 	struct page *page;
 };
 
@@ -1147,6 +1166,13 @@ static inline struct file *maybe_unlock_mmap_for_io(struct vm_fault *vmf,
 	return fpin;
 }
 
+static inline bool fault_drops_lock(vm_fault_t ret, unsigned int flags)
+{
+	return (ret & VM_FAULT_COMPLETED) ||
+	       ((ret & VM_FAULT_RETRY) &&
+		!(flags & FAULT_FLAG_RETRY_NOWAIT));
+}
+
 static inline bool vma_supports_mlock(const struct vm_area_struct *vma)
 {
 	if (vma->vm_flags & (VM_SPECIAL | VM_DROPPABLE))
@@ -1323,6 +1349,9 @@ unsigned int reclaim_clean_pages_from_list(struct zone *zone,
 
 /* Flags that allow allocations below the min watermark. */
 #define ALLOC_RESERVES (ALLOC_NON_BLOCK|ALLOC_MIN_RESERVE|ALLOC_HIGHATOMIC|ALLOC_OOM)
+
+/* Flags that mean GFP_ATOMIC */
+#define ALLOC_MASK_ATOMIC (ALLOC_NON_BLOCK|ALLOC_MIN_RESERVE)
 
 enum ttu_flags;
 struct tlbflush_unmap_batch;

@@ -1286,31 +1286,31 @@ static void handle___kvm_adjust_pc(struct kvm_cpu_context *host_ctxt)
 	struct kvm_vcpu *host_vcpu;
 
 	host_vcpu = __get_host_hyp_vcpus(vcpu, &hyp_vcpu);
-	if (!host_vcpu) {
-		/*
-		 * With no hyp vCPU loaded for it, the host vCPU may be unpinned,
-		 * and so unmapped at EL2: its first run pins it. A pin fails only
-		 * for memory the host isn't sharing, a bad pointer, so the request
-		 * is dropped.
-		 */
-		host_vcpu = kern_hyp_va(vcpu);
-		if (hyp_pin_shared_mem(host_vcpu, host_vcpu + 1))
-			return;
+	if (host_vcpu) {
+		if (hyp_vcpu) {
+			/* This only applies to non-protected VMs */
+			if (pkvm_hyp_vcpu_is_protected(hyp_vcpu))
+				return;
 
-		__kvm_adjust_pc(host_vcpu);
-		hyp_unpin_shared_mem(host_vcpu, host_vcpu + 1);
+			__kvm_adjust_pc(&hyp_vcpu->vcpu);
+		} else {
+			__kvm_adjust_pc(host_vcpu);
+		}
 		return;
 	}
 
-	if (hyp_vcpu) {
-		/* This only applies to non-protected VMs */
-		if (pkvm_hyp_vcpu_is_protected(hyp_vcpu))
-			return;
+	/*
+	 * With no hyp vCPU loaded for it, the host vCPU may be unpinned,
+	 * and so unmapped at EL2: its first run pins it. A pin fails only
+	 * for memory the host isn't sharing, a bad pointer, so the request
+	 * is dropped.
+	 */
+	host_vcpu = kern_hyp_va(vcpu);
+	if (hyp_pin_shared_mem(host_vcpu, host_vcpu + 1))
+		return;
 
-		__kvm_adjust_pc(&hyp_vcpu->vcpu);
-	} else {
-		__kvm_adjust_pc(host_vcpu);
-	}
+	__kvm_adjust_pc(host_vcpu);
+	hyp_unpin_shared_mem(host_vcpu, host_vcpu + 1);
 }
 
 static void handle___kvm_flush_vm_context(struct kvm_cpu_context *host_ctxt)
