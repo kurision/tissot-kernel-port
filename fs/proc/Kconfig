@@ -120,6 +120,22 @@ config PROC_CHILDREN
 	  Say Y if you are running any user-space software which takes benefit from
 	  this interface. For example, rkt is such a piece of software.
 
+config PROC_CMDLINE_APPEND_ANDROID_FORCE_NORMAL_BOOT
+	bool "Append androidboot.force_normal_boot=1 when skip_initramfs is set"
+	depends on PROC_FS
+	default n
+	help
+	  Legacy A/B bootloaders that predate Android 10 add skip_initramfs
+	  to the command line for a normal boot and leave it out when booting
+	  recovery. The kernel no longer acts on skip_initramfs, and Android's
+	  first-stage init only looks for androidboot.force_normal_boot=1.
+
+	  Say Y here to append androidboot.force_normal_boot=1 to
+	  /proc/cmdline when skip_initramfs is present, so the same boot image
+	  starts Android on a normal boot and recovery otherwise.
+
+	  If unsure, say N.
+
 config PROC_PID_ARCH_STATUS
 	def_bool n
 	depends on PROC_FS
