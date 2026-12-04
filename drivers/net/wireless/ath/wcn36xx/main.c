@@ -1564,18 +1564,6 @@ wcn36xx_set_ieee80211_vht_caps(struct ieee80211_sta_vht_cap *vht_cap)
 	vht_cap->vht_mcs.tx_mcs_map = vht_cap->vht_mcs.rx_mcs_map;
 }
 
-static const struct ieee80211_iface_limit wcn36xx_tissot_iface_limits[] = {
-	{ .max = 1, .types = BIT(NL80211_IFTYPE_STATION) },
-	{ .max = 1, .types = BIT(NL80211_IFTYPE_AP) },
-};
-
-static const struct ieee80211_iface_combination wcn36xx_tissot_iface_combination = {
-	.limits = wcn36xx_tissot_iface_limits,
-	.n_limits = ARRAY_SIZE(wcn36xx_tissot_iface_limits),
-	.max_interfaces = 2,
-	.num_different_channels = 1,
-};
-
 static int wcn36xx_init_ieee80211(struct wcn36xx *wcn)
 {
 	static const u32 cipher_suites[] = {
@@ -1598,11 +1586,6 @@ static int wcn36xx_init_ieee80211(struct wcn36xx *wcn)
 		BIT(NL80211_IFTYPE_AP) |
 		BIT(NL80211_IFTYPE_ADHOC) |
 		BIT(NL80211_IFTYPE_MESH_POINT);
-
-	if (of_machine_is_compatible("xiaomi,tissot")) {
-		wcn->hw->wiphy->iface_combinations = &wcn36xx_tissot_iface_combination;
-		wcn->hw->wiphy->n_iface_combinations = 1;
-	}
 
 	wcn->hw->wiphy->bands[NL80211_BAND_2GHZ] = &wcn_band_2ghz;
 	if (wcn->rf_id != RF_IRIS_WCN3620)
