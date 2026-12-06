@@ -166,12 +166,12 @@
 		 * nodes instead.
 		 */
 		asoc-platform = <&msm_pcm_dsp_0>, <&msm_pcm_dsp_1>,
-				<&msm_pcm_dsp_2>, <&msm_pcm_voice>,
+				<&msm_pcm_dsp_2>, <&msm_pcm_voice>, <&msm_voip_dsp>,
 				<&msm_pcm_loopback>, <&msm_pcm_hostless>,
 				<&msm_pcm_afe>, <&msm_pcm_routing>,
 				<&msm_pcm_dsp_noirq>;
 		asoc-platform-names = "msm-pcm-dsp.0", "msm-pcm-dsp.1",
-				"msm-pcm-dsp.2", "msm-pcm-voice",
+				"msm-pcm-dsp.2", "msm-pcm-voice", "msm-voip-dsp",
 				"msm-pcm-loopback", "msm-pcm-hostless",
 				"msm-pcm-afe", "msm-pcm-routing",
 				"msm-pcm-dsp-noirq";
@@ -273,6 +273,11 @@
 	msm_pcm_dsp_2: msm-pcm-dsp.2 {
 		compatible = "qcom,msm-pcm-dsp";
 		qcom,msm-pcm-dsp-id = <2>;
+	};
+
+
+	msm_voip_dsp: msm-voip-dsp {
+		compatible = "qcom,msm-voip-dsp";
 	};
 
 	msm_pcm_dsp_noirq: msm-pcm-dsp-noirq {

@@ -18,6 +18,7 @@ int msm_pcm_noirq_init(void);
 int msm_pcm_dsp_init(void);
 int msm_soc_routing_platform_init(void);
 int msm_pcm_voice_init(void);
+int msm_pcm_voip_init(void);
 
 void msm_fe_dai_exit(void);
 void msm_dai_q6_exit(void);
@@ -29,5 +30,6 @@ void msm_pcm_noirq_exit(void);
 void msm_pcm_dsp_exit(void);
 void msm_soc_routing_platform_exit(void);
 void msm_pcm_voice_exit(void);
+void msm_pcm_voip_exit(void);
 
 #endif /* __PLATFORM_INIT_H__ */

@@ -2009,7 +2009,7 @@ static struct snd_soc_dai_link msm8952_dai[] = {
 		},
 		.num_cpus = 1,
 		.platforms = (struct snd_soc_dai_link_component[]){
-			COMP_PLATFORM("msm-pcm-dsp.0"),
+			COMP_PLATFORM("msm-voip-dsp"),
 		},
 		.num_platforms = 1,
 		.dynamic = 1,

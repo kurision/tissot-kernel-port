@@ -70,7 +70,7 @@ obj-$(CONFIG_WCD_DSP_GLINK) += wglink_dlkm.o
 # yet: they need CAF's compress_params.h, whose layout differs from the
 # one this kernel's userspace expects, so they are a separate decision.
 platform_dlkm-y := msm-pcm-q6-v2.o msm-pcm-q6-noirq.o msm-pcm-hostless.o \
-		   msm-pcm-voice-v2.o msm-pcm-routing-v2.o \
+		   msm-pcm-voice-v2.o msm-pcm-voip-v2.o msm-pcm-routing-v2.o \
 		   msm-pcm-routing-devdep.o msm-pcm-loopback-v2.o \
 		   msm-dai-q6-v2.o msm-dai-fe.o msm-dai-stub-v2.o \
 		   msm-pcm-afe-v2.o platform_init.o
