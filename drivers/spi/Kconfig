@@ -25,6 +25,16 @@ menuconfig SPI
 
 if SPI
 
+config SPI_PEEL_IR
+	tristate "Peel IR transmitter for Xiaomi MSM8953"
+	depends on OF && REGULATOR
+	help
+	  Support the Peel infrared transmitter over a Qualcomm QUP SPI
+	  controller. The driver exposes the vendor consumer IR transmit
+	  ABI via /dev/peel_ir on boards that have this device.
+	  Say M to build the spi-peel-ir module.
+
+
 config SPI_DEBUG
 	bool "Debug support for SPI drivers"
 	depends on DEBUG_KERNEL

@@ -1329,3 +1329,14 @@
 
 /* CPU/GPU overclock and undervolt tables, kept in a separate file. */
 #include "msm8953-xiaomi-tissot-oc.dtsi"
+
+&spi_6 {
+	status = "okay";
+
+	ir-transmitter@0 {
+		compatible = "peel_ir";
+		reg = <0>;
+		spi-max-frequency = <960000>;
+		vdd-supply = <&pm8953_l8>;
+	};
+};
