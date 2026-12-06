@@ -19,7 +19,80 @@
 #include <dt-bindings/clock/qcom,gcc-msm8953.h>
 #include <dt-bindings/interrupt-controller/arm-gic.h>
 
+&spmi_bus {
+	pmic@2 {
+		flash_enable: pon@800 {
+			compatible = "qcom,pmi8950-flash-pon";
+			reg = <0x800>;
+			regulator-name = "pmi8950-flash-enable";
+		};
+	};
+
+	pmic@3 {
+		led-controller@d300 {
+			compatible = "qcom,pmi8950-flash-led";
+			reg = <0xd300>;
+			flash-enable-supply = <&flash_enable>;
+
+			pmi8950_flash0: led-flash-0 {
+				label = "flash";
+				qcom,id = <0>;
+				qcom,led-name = "led:flash_0";
+				qcom,default-led-trigger = "flash0_trigger";
+				qcom,max-current = <1000>;
+				qcom,current = <625>;
+				qcom,duration = <1280>;
+			};
+
+			pmi8950_flash1: led-flash-1 {
+				label = "flash";
+				qcom,id = <1>;
+				qcom,led-name = "led:flash_1";
+				qcom,default-led-trigger = "flash1_trigger";
+				qcom,max-current = <1000>;
+				qcom,current = <625>;
+				qcom,duration = <1280>;
+			};
+
+			pmi8950_torch0: led-torch-0 {
+				label = "torch";
+				qcom,id = <0>;
+				qcom,led-name = "led:torch_0";
+				qcom,default-led-trigger = "torch0_trigger";
+				qcom,max-current = <200>;
+				qcom,current = <120>;
+			};
+
+			pmi8950_torch1: led-torch-1 {
+				label = "torch";
+				qcom,id = <1>;
+				qcom,led-name = "led:torch_1";
+				qcom,default-led-trigger = "torch1_trigger";
+				qcom,max-current = <200>;
+				qcom,current = <120>;
+			};
+
+			pmi8950_flash_switch: led-switch {
+				label = "switch";
+				qcom,id = <2>;
+				qcom,led-name = "led:switch";
+				qcom,default-led-trigger = "switch_trigger";
+				qcom,duration = <1280>;
+			};
+		};
+	};
+};
+
 &soc {
+	led_flash0: camera-flash {
+		compatible = "qcom,camera-flash";
+		cell-index = <0>;
+		qcom,flash-type = <1>;
+		qcom,flash-source = <&pmi8950_flash0 &pmi8950_flash1>;
+		qcom,torch-source = <&pmi8950_torch0 &pmi8950_torch1>;
+		qcom,switch-source = <&pmi8950_flash_switch>;
+	};
+
 	qcom,msm-cam@1b00000 {
 		compatible = "qcom,msm-cam";
 		reg = <0x1b00000 0x40000>;
@@ -968,12 +1041,7 @@
 		qcom,csiphy-sd-index = <1>;
 		qcom,csid-sd-index = <1>;
 		qcom,mount-angle = <90>;
-		/*
-		 * The donor's camera@1 names the LED flash here, which is
-		 * a pmi8950 node ("qcom,camera-flash") that this tree does
-		 * not have: the pmi8950's LED drivers are not described.
-		 * The flash comes with them.
-		 */
+		qcom,led-flash-src = <&led_flash0>;
 		qcom,eeprom-src = <&eeprom7 &eeprom9>;
 		qcom,actuator-src = <&actuator1>;
 		cam_vdig-supply = <&pm8953_l2>;

@@ -12,6 +12,8 @@
 #include <linux/reboot.h>
 #include <linux/reboot-mode.h>
 #include <linux/regmap.h>
+#include <linux/regulator/driver.h>
+#include <linux/regulator/machine.h>
 
 #define PON_PS_HOLD_RST_CTL		0x5a
 #define PON_PS_HOLD_RST_CTL2		0x5b
@@ -19,6 +21,7 @@
 #define PON_PS_HOLD_WARM_RESET		0x1
 #define PON_PS_HOLD_RESET_EN		BIT(7)
 #define PON_SOFT_RB_SPARE		0x8f
+#define PMI8950_PON_FLASH_ENABLE	0x8c
 
 #define GEN1_REASON_SHIFT		2
 #define GEN2_REASON_SHIFT		1
@@ -74,6 +77,46 @@ static int qcom_pon_panic_restart(struct sys_off_data *data)
 	return NOTIFY_DONE;
 }
 
+#if IS_ENABLED(CONFIG_REGULATOR)
+static const struct regulator_ops qcom_pon_flash_regulator_ops = {
+	.enable = regulator_enable_regmap,
+	.disable = regulator_disable_regmap,
+	.is_enabled = regulator_is_enabled_regmap,
+};
+
+static int qcom_pon_register_flash_regulator(struct qcom_pon *pon)
+{
+	struct regulator_init_data init = {
+		.constraints.valid_ops_mask = REGULATOR_CHANGE_STATUS,
+	};
+	struct regulator_config config = {
+		.dev = pon->dev,
+		.init_data = &init,
+		.of_node = pon->dev->of_node,
+		.regmap = pon->regmap,
+	};
+	struct regulator_desc *desc;
+
+	desc = devm_kzalloc(pon->dev, sizeof(*desc), GFP_KERNEL);
+	if (!desc)
+		return -ENOMEM;
+
+	desc->name = "pmi8950-flash-enable";
+	desc->type = REGULATOR_VOLTAGE;
+	desc->owner = THIS_MODULE;
+	desc->ops = &qcom_pon_flash_regulator_ops;
+	desc->enable_reg = pon->baseaddr + PMI8950_PON_FLASH_ENABLE;
+	desc->enable_mask = BIT(1);
+
+	return PTR_ERR_OR_ZERO(devm_regulator_register(pon->dev, desc, &config));
+}
+#else
+static int qcom_pon_register_flash_regulator(struct qcom_pon *pon)
+{
+	return -EOPNOTSUPP;
+}
+#endif
+
 static int qcom_pon_probe(struct platform_device *pdev)
 {
 	struct qcom_pon *pon;
@@ -97,6 +140,9 @@ static int qcom_pon_probe(struct platform_device *pdev)
 				     &pon->baseaddr);
 	if (error)
 		return error;
+
+	if (of_device_is_compatible(pdev->dev.of_node, "qcom,pmi8950-flash-pon"))
+		return qcom_pon_register_flash_regulator(pon);
 
 	reason_shift = (long)of_device_get_match_data(&pdev->dev);
 
@@ -138,6 +184,7 @@ static const struct of_device_id qcom_pon_id_table[] = {
 	{ .compatible = "qcom,pms405-pon", .data = (void *)GEN1_REASON_SHIFT },
 	{ .compatible = "qcom,pm8998-pon", .data = (void *)GEN2_REASON_SHIFT },
 	{ .compatible = "qcom,pmk8350-pon", .data = (void *)GEN2_REASON_SHIFT },
+	{ .compatible = "qcom,pmi8950-flash-pon" },
 	{ }
 };
 MODULE_DEVICE_TABLE(of, qcom_pon_id_table);

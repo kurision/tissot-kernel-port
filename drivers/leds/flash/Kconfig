@@ -75,6 +75,16 @@ config LEDS_MT6370_FLASH
 	  This driver can also be built as a module. If so, the module
 	  will be called "leds-mt6370-flash".
 
+config LEDS_QPNP_FLASH
+	tristate "Qualcomm PMI8950 camera flash"
+	depends on MFD_SPMI_PMIC && OF && LEDS_TRIGGERS
+	depends on POWER_SUPPLY && REGULATOR && POWER_RESET_QCOM_PON
+	help
+	  Support the dual-channel flash and torch on Qualcomm PMI8950.
+	  The downstream camera interface controls the channels with LED
+	  triggers. The driver coordinates flash with the PMIC charger and
+	  limits a flash pulse using the hardware safety timer.
+
 config LEDS_QCOM_FLASH
 	tristate "LED support for flash module inside Qualcomm Technologies, Inc. PMIC"
 	depends on MFD_SPMI_PMIC || COMPILE_TEST
