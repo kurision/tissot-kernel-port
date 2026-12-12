@@ -491,23 +491,6 @@ skip_switch:
 	return switched;
 }
 
-static inline void cgroup_writeback_pin(struct super_block *sb)
-{
-	atomic_inc(&sb->s_isw_nr_in_flight);
-}
-
-static inline void cgroup_writeback_unpin(struct super_block *sb)
-{
-	if (atomic_dec_and_test(&sb->s_isw_nr_in_flight))
-		wake_up_var(&sb->s_isw_nr_in_flight);
-}
-
-static inline void cgroup_writeback_drain(struct super_block *sb)
-{
-	wait_var_event(&sb->s_isw_nr_in_flight,
-		       !atomic_read(&sb->s_isw_nr_in_flight));
-}
-
 static void process_inode_switch_wbs(struct bdi_writeback *new_wb,
 				     struct inode_switch_wbs_context *isw)
 {
@@ -566,12 +549,8 @@ relock:
 		wb_put_many(old_wb, nr_switched);
 	}
 
-	for (inodep = isw->inodes; *inodep; inodep++) {
-		struct super_block *sb = (*inodep)->i_sb;
-
+	for (inodep = isw->inodes; *inodep; inodep++)
 		iput(*inodep);
-		cgroup_writeback_unpin(sb);
-	}
 	wb_put(new_wb);
 	kfree(isw);
 	atomic_dec(&isw_nr_in_flight);
@@ -614,19 +593,16 @@ void inode_switch_wbs_work_fn(struct work_struct *work)
 static bool inode_prepare_wbs_switch(struct inode *inode,
 				     struct bdi_writeback *new_wb)
 {
-	/* Avoid the atomic_inc/smp_mb dance once SB_ACTIVE is gone. */
-	if (!(inode->i_sb->s_flags & SB_ACTIVE))
-		return false;
-
 	/*
-	 * Pairs with smp_mb() in cgroup_writeback_umount(): the umounter either
-	 * sees a non-zero counter and waits, or we see SB_ACTIVE clear below.
+	 * Paired with smp_mb() in cgroup_writeback_umount().
+	 * isw_nr_in_flight must be increased before checking SB_ACTIVE and
+	 * grabbing an inode, otherwise isw_nr_in_flight can be observed as 0
+	 * in cgroup_writeback_umount() and the isw_wq will be not flushed.
 	 */
-	cgroup_writeback_pin(inode->i_sb);
 	smp_mb();
 
 	if (IS_DAX(inode))
-		goto out_unpin;
+		return false;
 
 	/* while holding I_WB_SWITCH, no one else can update the association */
 	spin_lock(&inode->i_lock);
@@ -634,17 +610,13 @@ static bool inode_prepare_wbs_switch(struct inode *inode,
 	    inode->i_state & (I_WB_SWITCH | I_FREEING | I_WILL_FREE) ||
 	    inode_to_wb(inode) == new_wb) {
 		spin_unlock(&inode->i_lock);
-		goto out_unpin;
+		return false;
 	}
 	inode->i_state |= I_WB_SWITCH;
 	__iget(inode);
 	spin_unlock(&inode->i_lock);
 
 	return true;
-
-out_unpin:
-	cgroup_writeback_unpin(inode->i_sb);
-	return false;
 }
 
 static void wb_queue_isw(struct bdi_writeback *wb,
@@ -683,12 +655,19 @@ static void inode_switch_wbs(struct inode *inode, int new_wb_id)
 
 	atomic_inc(&isw_nr_in_flight);
 
-	/* find and pin the new wb */
+	/*
+	 * Paired with synchronize_rcu() in cgroup_writeback_umount():
+	 * holding rcu_read_lock across inode_prepare_wbs_switch()
+	 * (covering the SB_ACTIVE check and the inode grab) and
+	 * wb_queue_isw() ensures synchronize_rcu() cannot return until
+	 * the work is queued, so the subsequent flush_workqueue() will
+	 * wait for the switch.
+	 */
 	rcu_read_lock();
+	/* find and pin the new wb */
 	memcg_css = css_from_id(new_wb_id, &memory_cgrp_subsys);
 	if (memcg_css && !css_tryget(memcg_css))
 		memcg_css = NULL;
-	rcu_read_unlock();
 	if (!memcg_css)
 		goto out_free;
 
@@ -704,9 +683,11 @@ static void inode_switch_wbs(struct inode *inode, int new_wb_id)
 
 	trace_inode_switch_wbs_queue(inode->i_wb, new_wb, 1);
 	wb_queue_isw(new_wb, isw);
+	rcu_read_unlock();
 	return;
 
 out_free:
+	rcu_read_unlock();
 	atomic_dec(&isw_nr_in_flight);
 	if (new_wb)
 		wb_put(new_wb);
@@ -787,6 +768,14 @@ bool cleanup_offline_cgwb(struct bdi_writeback *wb)
 	 * moved ones. Exclude syncs as process_inode_switch_wbs() does.
 	 */
 	down_read(&wb->bdi->wb_switch_rwsem);
+	/*
+	 * Paired with synchronize_rcu() in cgroup_writeback_umount().
+	 * Holding rcu_read_lock across the SB_ACTIVE check, the inode grab
+	 * and wb_queue_isw() ensures synchronize_rcu() cannot return until
+	 * the work is queued, so the subsequent flush_workqueue() will wait
+	 * for the switch.
+	 */
+	rcu_read_lock();
 	spin_lock(&wb->list_lock);
 	/*
 	 * In addition to the inodes that have completed writeback, also switch
@@ -805,6 +794,7 @@ bool cleanup_offline_cgwb(struct bdi_writeback *wb)
 
 	/* no attached inodes? bail out */
 	if (nr == 0) {
+		rcu_read_unlock();
 		atomic_dec(&isw_nr_in_flight);
 		wb_put(new_wb);
 		kfree(isw);
@@ -813,6 +803,7 @@ bool cleanup_offline_cgwb(struct bdi_writeback *wb)
 
 	trace_inode_switch_wbs_queue(wb, new_wb, nr);
 	wb_queue_isw(new_wb, isw);
+	rcu_read_unlock();
 
 	return restart;
 }
@@ -1240,27 +1231,39 @@ out_bdi_put:
 }
 
 /**
- * cgroup_writeback_umount - wait for in-flight inode wb switches on @sb
+ * cgroup_writeback_umount - flush inode wb switches for umount
  * @sb: target super_block
  *
- * Wait until every inode wb switch that already passed the SB_ACTIVE
- * check on this superblock has been completed by the worker.  Since
- * SB_ACTIVE is cleared before this is called, no new switches can start
- * for @sb, so s_isw_nr_in_flight will monotonically drop to zero.
+ * This function is called when a super_block is about to be destroyed and
+ * flushes in-flight inode wb switches.  An inode wb switch goes through
+ * RCU and then workqueue, so the two need to be flushed in order to ensure
+ * that all previously scheduled switches are finished.  As wb switches are
+ * rare occurrences and synchronize_rcu() can take a while, perform
+ * flushing iff wb switches are in flight.
  */
 void cgroup_writeback_umount(struct super_block *sb)
 {
+
 	if (!(sb->s_bdi->capabilities & BDI_CAP_WRITEBACK))
 		return;
 
 	/*
-	 * Pairs with smp_mb() in inode_prepare_wbs_switch(): we either observe
-	 * a non-zero counter and wait, or the switcher sees SB_ACTIVE clear
-	 * (cleared by generic_shutdown_super()) and bails before grabbing the
-	 * inode.
+	 * SB_ACTIVE should be reliably cleared before checking
+	 * isw_nr_in_flight, see generic_shutdown_super().
 	 */
 	smp_mb();
-	cgroup_writeback_drain(sb);
+
+	if (atomic_read(&isw_nr_in_flight)) {
+		/*
+		 * Paired with rcu_read_lock() in inode_switch_wbs() and
+		 * cleanup_offline_cgwb().  synchronize_rcu() waits for any
+		 * in-flight switcher that already passed the SB_ACTIVE check
+		 * to finish queueing its work, so flush_workqueue() below
+		 * will then drain it.
+		 */
+		synchronize_rcu();
+		flush_workqueue(isw_wq);
+	}
 }
 
 static int __init cgroup_writeback_init(void)
@@ -1761,6 +1764,7 @@ __writeback_single_inode(struct inode *inode, struct writeback_control *wbc)
 	struct address_space *mapping = inode->i_mapping;
 	long nr_to_write = wbc->nr_to_write;
 	unsigned dirty;
+	bool pages_cleared = false;
 	int ret;
 
 	WARN_ON(!(inode->i_state & I_SYNC));
@@ -1802,30 +1806,42 @@ __writeback_single_inode(struct inode *inode, struct writeback_control *wbc)
 	 * after handling timestamp expiration, as that may dirty the inode too.
 	 */
 	spin_lock(&inode->i_lock);
-	dirty = inode->i_state & I_DIRTY;
+	dirty = inode->i_state & I_DIRTY_INODE;
 	inode->i_state &= ~dirty;
+	if (inode->i_state & I_DIRTY_PAGES &&
+	    !mapping_tagged(mapping, PAGECACHE_TAG_DIRTY)) {
+		inode->i_state &= ~I_DIRTY_PAGES;
+		pages_cleared = true;
+	}
 
 	/*
 	 * Paired with smp_mb() in __mark_inode_dirty().  This allows
 	 * __mark_inode_dirty() to test i_state without grabbing i_lock -
 	 * either they see the I_DIRTY bits cleared or we see the dirtied
-	 * inode.
+	 * inode or folio tag.
 	 *
-	 * I_DIRTY_PAGES is always cleared together above even if @mapping
-	 * still has dirty pages.  The flag is reinstated after smp_mb() if
-	 * necessary.  This guarantees that either __mark_inode_dirty()
-	 * sees clear I_DIRTY_PAGES or we see PAGECACHE_TAG_DIRTY.
+	 * I_DIRTY_PAGES handling is hairy. The clearing above can race with
+	 * filemap_dirty_folio() so we don't see dirty tag yet but
+	 * __mark_inode_dirty() doesn't see I_DIRTY_PAGES cleared either. So we
+	 * have to recheck after smp_mb() and possibly reinstate I_DIRTY_PAGES.
+	 * We have to be careful with reinstating and only do that if we really
+	 * cleared I_DIRTY_PAGES. Only in that case we are guaranteed the inode
+	 * is already in the dirty list and so it doesn't need to be (nor
+	 * should be) moved. If we didn't clear I_DIRTY_PAGES, then either the
+	 * inode is already in the dirty list or we race with
+	 * filemap_dirty_folio() which will eventually call
+	 * __mark_inode_dirty() to set I_DIRTY_PAGES and place inode in
+	 * appropriate dirty list.
 	 */
 	smp_mb();
 
-	if (mapping_tagged(mapping, PAGECACHE_TAG_DIRTY))
+	if (pages_cleared && mapping_tagged(mapping, PAGECACHE_TAG_DIRTY))
 		inode->i_state |= I_DIRTY_PAGES;
-	else if (unlikely(inode->i_state & I_PINNING_NETFS_WB)) {
-		if (!(inode->i_state & I_DIRTY_PAGES)) {
-			inode->i_state &= ~I_PINNING_NETFS_WB;
-			wbc->unpinned_netfs_wb = true;
-			dirty |= I_PINNING_NETFS_WB; /* Cause write_inode */
-		}
+	if (unlikely(inode->i_state & I_PINNING_NETFS_WB) &&
+	    !(inode->i_state & I_DIRTY_PAGES)) {
+		inode->i_state &= ~I_PINNING_NETFS_WB;
+		wbc->unpinned_netfs_wb = true;
+		dirty |= I_PINNING_NETFS_WB; /* Cause write_inode */
 	}
 
 	spin_unlock(&inode->i_lock);
@@ -1899,22 +1915,31 @@ static int writeback_single_inode(struct inode *inode,
 	 * as it can be finally deleted at this moment.
 	 */
 	if (!(inode->i_state & I_FREEING)) {
+		enum inode_state_flags_t istate = inode->i_state;
+
 		/*
-		 * If the inode is now fully clean, then it can be safely
-		 * removed from its writeback list (if any). Otherwise the
-		 * flusher threads are responsible for the writeback lists.
+		 * __mark_inode_dirty() is responsible for promoting inode to
+		 * the proper list (b_attached -> b_dirty_time -> b_dirty).
+		 * Here we are responsible for demoting inode after some dirty
+		 * bits were cleared.
+		 *
+		 * If the inode is now fully clean, then it can be safely moved
+		 * to b_attached list. If the inode is dirty, we don't want to
+		 * touch it - it should be already put to the dirty list by
+		 * __mark_inode_dirty() and we'd just unnecessarily clobber the
+		 * dirtied_when stamp (which is particularly problematic when
+		 * we were called from sync_inode_metadata()). We also cannot
+		 * touch the dirty list association when I_SYNC_QUEUED is set
+		 * and flush worker is responsible for it. Otherwise move the
+		 * inode to b_dirty_time list as that's the only remaining
+		 * possibility.
 		 */
-		if (!(inode->i_state & I_DIRTY_ALL))
+		if (!(istate & I_DIRTY_ALL))
 			inode_cgwb_move_to_attached(inode, wb);
-		else if (!(inode->i_state & I_SYNC_QUEUED)) {
-			if ((inode->i_state & I_DIRTY))
-				redirty_tail_locked(inode, wb);
-			else if (inode->i_state & I_DIRTY_TIME) {
-				inode->dirtied_when = jiffies;
-				inode_io_list_move_locked(inode,
-							  wb,
-							  &wb->b_dirty_time);
-			}
+		else if (!(istate & I_SYNC_QUEUED) && !(istate & I_DIRTY)) {
+			WARN_ON_ONCE(!(istate & I_DIRTY_TIME));
+			inode->dirtied_when = jiffies;
+			inode_io_list_move_locked(inode, wb, &wb->b_dirty_time);
 		}
 	}
 

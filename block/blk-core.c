@@ -473,7 +473,6 @@ struct request_queue *blk_alloc_queue(struct queue_limits *lim, int node_id)
 	fs_reclaim_release(GFP_KERNEL);
 
 	q->nr_requests = BLKDEV_DEFAULT_RQ;
-	q->async_depth = BLKDEV_DEFAULT_RQ;
 
 	return q;
 
@@ -1294,9 +1293,9 @@ void blk_finish_plug(struct blk_plug *plug)
 	if (plug == current->plug) {
 		__blk_flush_plug(plug, false);
 		/*
-		 * A preempted task invalidates its cached timestamp when it is
-		 * scheduled back in. Keep the PF_BLOCK_TS clear above ordered
-		 * before detaching the plug, including when the flush is inlined.
+		 * blk_plug_invalidate_ts() runs on context switch and expects a
+		 * plug whenever PF_BLOCK_TS is set, so clear the flag (done in
+		 * __blk_flush_plug()) before dropping the plug.
 		 */
 		barrier();
 		current->plug = NULL;

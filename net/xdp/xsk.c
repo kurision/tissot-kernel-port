@@ -896,7 +896,8 @@ static int xsk_skb_metadata(struct sk_buff *skb, void *buffer,
 		csum_offset = READ_ONCE(meta->request.csum_offset);
 
 		if (unlikely(csum_start + csum_offset +
-			     sizeof(__sum16) > desc->len))
+			     sizeof(__sum16) > desc->len ||
+			     hr + csum_start >= U16_MAX))
 			return -EINVAL;
 
 		skb->csum_start = hr + csum_start;
@@ -2045,11 +2046,6 @@ static int xsk_notifier(struct notifier_block *this,
 			mutex_unlock(&xs->mutex);
 		}
 		mutex_unlock(&net->xdp.lock);
-		/*
-		 * A released socket is no longer on xdp.list. Its pool can still
-		 * hold a device reference on the frozen release workqueue.
-		 */
-		xp_clear_dev_all(dev);
 		break;
 	}
 	return NOTIFY_DONE;
