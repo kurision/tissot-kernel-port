@@ -9594,8 +9594,6 @@ static int __init fg_init(void)
 #if IS_ENABLED(CONFIG_OF)
 	if (of_machine_is_compatible("xiaomi,ysl")) {
 		fg_sram_update_period_ms = 30000 / 3;
-	} else {
-		fg_sram_update_period_ms = 3000;
 	}
 
 	if (of_machine_is_compatible("xiaomi,vince") ||
