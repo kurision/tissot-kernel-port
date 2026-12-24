@@ -198,7 +198,7 @@ static int kvm_enable_external_write_tracking(struct kvm *kvm)
 	if (enable_pkvm)
 		return -EOPNOTSUPP;
 
-	mutex_lock(&kvm->slots_arch_lock);
+	mutex_lock(&kvm->slots_lock);
 
 	/*
 	 * Check for *any* write tracking user (not just external users) under
@@ -232,7 +232,7 @@ out_success:
 	 */
 	smp_store_release(&kvm->arch.external_write_tracking_enabled, true);
 out_unlock:
-	mutex_unlock(&kvm->slots_arch_lock);
+	mutex_unlock(&kvm->slots_lock);
 	return r;
 }
 
