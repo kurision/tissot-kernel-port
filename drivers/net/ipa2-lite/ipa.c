@@ -85,6 +85,7 @@ struct ipa_ep {
 struct ipa {
 	atomic_t uc_cmd_busy;
 	bool test_mode;
+	bool uc_clk_gated, clk_gated;
 	struct clk *clk;
 	struct device *dev;
 	struct ipa_ep ep[EP_NUM];
@@ -1447,6 +1448,18 @@ static int ipa_runtime_suspend(struct device *dev)
 static int ipa_system_resume(struct device *dev)
 {
 	struct ipa *ipa = dev_get_drvdata(dev);
+	int ret;
+
+	/* The clock could not be restored: the registers are not accessible. */
+	if (ipa->clk_gated)
+		return -EIO;
+
+	if (ipa->uc_clk_gated) {
+		ret = ipa_uc_send_cmd(ipa, IPA_UC_CMD_CLK_UNGATE, 0, 0);
+		if (ret)
+			dev_warn(dev, "uC clock ungate failed: %d\n", ret);
+		ipa->uc_clk_gated = false;
+	}
 
 	ipa_ndev_suspend_resume(ipa->modem, true);
 	ipa_ndev_suspend_resume(ipa->loopback, true);
@@ -1458,10 +1471,60 @@ static int ipa_system_resume(struct device *dev)
 static int ipa_system_suspend(struct device *dev)
 {
 	struct ipa *ipa = dev_get_drvdata(dev);
+	int ret;
+
+	/* An earlier resume failed to restore the clock. */
+	if (ipa->clk_gated)
+		return -EIO;
 
 	ipa_ndev_suspend_resume(ipa->modem, false);
 	ipa_ndev_suspend_resume(ipa->loopback, false);
 	ipa_ndev_suspend_resume(ipa->lan, false);
+
+	/* Keep the clock on unless the uC has agreed to lose it. */
+	if (ipa->smem_uc_loaded[0] != 0x10ADEDFF)
+		return 0;
+
+	ret = ipa_uc_send_cmd(ipa, IPA_UC_CMD_CLK_GATE, 0, 0);
+	if (ret)
+		dev_warn(dev, "uC clock gate failed, keeping clock on: %d\n", ret);
+	else
+		ipa->uc_clk_gated = true;
+
+	return 0;
+}
+
+/*
+ * The PM core blocks runtime suspend during system suspend, so the RPM sleep
+ * set would keep the full clock rate. Gate the clock once the IPA interrupt
+ * handlers can no longer run.
+ */
+static int ipa_system_suspend_noirq(struct device *dev)
+{
+	struct ipa *ipa = dev_get_drvdata(dev);
+
+	if (ipa->uc_clk_gated) {
+		clk_disable_unprepare(ipa->clk);
+		ipa->clk_gated = true;
+	}
+
+	return 0;
+}
+
+static int ipa_system_resume_noirq(struct device *dev)
+{
+	struct ipa *ipa = dev_get_drvdata(dev);
+	int ret;
+
+	if (!ipa->clk_gated)
+		return 0;
+
+	ret = clk_prepare_enable(ipa->clk);
+	if (ret) {
+		dev_err(dev, "failed to enable clock: %d\n", ret);
+		return ret;
+	}
+	ipa->clk_gated = false;
 
 	return 0;
 }
@@ -1496,6 +1559,7 @@ static const struct of_device_id ipa_match[] = {
 static const struct dev_pm_ops ipa_pm = {
 	SET_RUNTIME_PM_OPS(ipa_runtime_suspend, ipa_runtime_resume, NULL)
 	SET_SYSTEM_SLEEP_PM_OPS(ipa_system_suspend, ipa_system_resume)
+	SET_NOIRQ_SYSTEM_SLEEP_PM_OPS(ipa_system_suspend_noirq, ipa_system_resume_noirq)
 };
 
 static struct platform_driver ipa2_lite_driver = {
