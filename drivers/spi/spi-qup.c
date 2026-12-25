@@ -1264,25 +1264,32 @@ static int spi_qup_suspend(struct device *device)
 {
 	struct spi_controller *host = dev_get_drvdata(device);
 	struct spi_qup *controller = spi_controller_get_devdata(host);
+	bool suspended = pm_runtime_suspended(device);
 	int ret;
 
-	if (pm_runtime_suspended(device)) {
+	if (suspended) {
 		ret = spi_qup_pm_resume_runtime(device);
 		if (ret)
 			return ret;
 	}
 	ret = spi_controller_suspend(host);
 	if (ret)
-		return ret;
+		goto restore_runtime_pm;
 
 	ret = spi_qup_set_state(controller, QUP_STATE_RESET);
 	if (ret)
-		return ret;
+		goto restore_runtime_pm;
 
 	clk_disable_unprepare(controller->cclk);
 	spi_qup_vote_bw(controller, 0);
 	clk_disable_unprepare(controller->iclk);
 	return 0;
+
+restore_runtime_pm:
+	if (suspended)
+		spi_qup_pm_suspend_runtime(device);
+	spi_controller_resume(host);
+	return ret;
 }
 
 static int spi_qup_resume(struct device *device)
@@ -1304,6 +1311,12 @@ static int spi_qup_resume(struct device *device)
 	ret = spi_qup_set_state(controller, QUP_STATE_RESET);
 	if (ret)
 		goto disable_clk;
+
+	/* Reset needs clocks even when runtime PM left the controller idle. */
+	if (pm_runtime_suspended(device)) {
+		spi_qup_pm_suspend_runtime(device);
+		return spi_controller_resume(host);
+	}
 
 	ret = spi_controller_resume(host);
 	if (ret)
