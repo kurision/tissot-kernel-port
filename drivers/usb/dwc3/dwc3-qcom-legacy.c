@@ -820,6 +820,12 @@ static int dwc3_qcom_clk_init(struct dwc3_qcom *qcom, int count)
 		qcom->clks[i] = clk;
 	}
 
+	/* MSM8953 needs the interface clock running while the core clock halts. */
+	if (of_device_is_compatible(np, "qcom,msm8953-dwc3") && count > 2 &&
+	    of_property_match_string(np, "clock-names", "core") == 1 &&
+	    of_property_match_string(np, "clock-names", "iface") == 2)
+		swap(qcom->clks[1], qcom->clks[2]);
+
 	return 0;
 }
 
