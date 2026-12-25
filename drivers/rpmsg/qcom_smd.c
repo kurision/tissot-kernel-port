@@ -1340,6 +1340,7 @@ static int qcom_smd_parse_edge(struct device *dev,
 			       struct device_node *node,
 			       struct qcom_smd_edge *edge)
 {
+	unsigned long flags = IRQF_TRIGGER_RISING;
 	struct device_node *syscon_np;
 	const char *key;
 	int irq;
@@ -1416,8 +1417,11 @@ static int qcom_smd_parse_edge(struct device *dev,
 		goto put_node;
 	}
 
-	ret = devm_request_irq(dev, irq,
-			       qcom_smd_edge_intr, IRQF_TRIGGER_RISING,
+	/* MSM8953 clock changes need RPM replies during noirq suspend and resume. */
+	if (of_device_is_compatible(dev->parent->of_node, "qcom,msm8953-rpm-proc"))
+		flags |= IRQF_NO_SUSPEND;
+
+	ret = devm_request_irq(dev, irq, qcom_smd_edge_intr, flags,
 			       node->name, edge);
 	if (ret) {
 		dev_err(dev, "failed to request smd irq\n");
