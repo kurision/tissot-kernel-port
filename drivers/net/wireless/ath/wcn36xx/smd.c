@@ -66,6 +66,8 @@ static struct wcn36xx_cfg_val wcn36xx_cfg_vals[] = {
 	WCN36XX_CFG_VAL(PS_DATA_INACTIVITY_TIMEOUT, 200),
 	WCN36XX_CFG_VAL(PS_ENABLE_BCN_FILTER, 1),
 	WCN36XX_CFG_VAL(PS_ENABLE_RSSI_MONITOR, 1),
+	WCN36XX_CFG_VAL(PS_ENABLE_BCN_EARLY_TERM, 1),
+	WCN36XX_CFG_VAL(BCN_EARLY_TERM_WAKEUP_INTERVAL, 11),
 	WCN36XX_CFG_VAL(NUM_BEACON_PER_RSSI_AVERAGE, 20),
 	WCN36XX_CFG_VAL(STATS_PERIOD, 10),
 	WCN36XX_CFG_VAL(CFP_MAX_DURATION, 30000),
@@ -115,6 +117,8 @@ static struct wcn36xx_cfg_val wcn3680_cfg_vals[] = {
 	WCN36XX_CFG_VAL(PS_DATA_INACTIVITY_TIMEOUT, 200),
 	WCN36XX_CFG_VAL(PS_ENABLE_BCN_FILTER, 1),
 	WCN36XX_CFG_VAL(PS_ENABLE_RSSI_MONITOR, 1),
+	WCN36XX_CFG_VAL(PS_ENABLE_BCN_EARLY_TERM, 1),
+	WCN36XX_CFG_VAL(BCN_EARLY_TERM_WAKEUP_INTERVAL, 11),
 	WCN36XX_CFG_VAL(NUM_BEACON_PER_RSSI_AVERAGE, 20),
 	WCN36XX_CFG_VAL(STATS_PERIOD, 10),
 	WCN36XX_CFG_VAL(CFP_MAX_DURATION, 30000),
@@ -2485,11 +2489,12 @@ int wcn36xx_smd_set_power_params(struct wcn36xx *wcn, bool ignore_dtim)
 	INIT_HAL_MSG(msg_body, WCN36XX_HAL_SET_POWER_PARAMS_REQ);
 
 	/*
-	 * When host is down ignore every second dtim
+	 * When host is down wake only for every third dtim, as the vendor
+	 * driver does with gEnableModulatedDTIM=3
 	 */
 	if (ignore_dtim) {
 		msg_body.ignore_dtim = 1;
-		msg_body.dtim_period = 2;
+		msg_body.dtim_period = 3;
 	}
 	msg_body.listen_interval = WCN36XX_LISTEN_INTERVAL(wcn);
 
