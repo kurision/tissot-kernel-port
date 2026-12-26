@@ -2360,6 +2360,14 @@ int dwc3_core_probe(const struct dwc3_probe_data *data)
 
 	pm_runtime_put(dev);
 
+	/*
+	 * An active controller keeps the MSM8953 out of XO shutdown, so let it
+	 * suspend by default when no cable is connected.
+	 */
+	if (dev->parent && of_device_is_compatible(dev->parent->of_node,
+						   "qcom,msm8953-dwc3"))
+		pm_runtime_allow(dev);
+
 	dma_set_max_seg_size(dev, UINT_MAX);
 
 	return 0;
