@@ -11,7 +11,10 @@
 #include <linux/cpu.h>
 #include <linux/interrupt.h>
 #include <linux/irq.h>
+#include <linux/mfd/syscon.h>
+#include <linux/pm_domain.h>
 #include <linux/pm_runtime.h>
+#include <linux/regmap.h>
 #include <linux/regulator/consumer.h>
 #include <linux/slab.h>
 #include <linux/thermal.h>
@@ -248,6 +251,117 @@ static int kgsl_bus_scale_request(struct kgsl_device *device,
 	return ret;
 }
 
+static int kgsl_cx_set_mem_acc(struct kgsl_pwrctrl *pwr, u32 mem_acc)
+{
+	return regmap_update_bits(pwr->mem_acc_regmap, pwr->mem_acc_offset,
+			BIT(0), mem_acc);
+}
+
+/* Drop the CX vote. The memory timing goes back to low voltage first. */
+static void kgsl_cx_release(struct kgsl_device *device)
+{
+	struct kgsl_pwrctrl *pwr = &device->pwrctrl;
+	int ret;
+
+	if (!pwr->cx_level)
+		return;
+
+	ret = kgsl_cx_set_mem_acc(pwr, 1);
+	if (ret)
+		dev_err(device->dev, "GPU memory timing failure: %d\n", ret);
+
+	pwr->cx_level = 0;
+	/* genpd drops the level of a suspended device and restores it later */
+	ret = pm_runtime_put_sync(pwr->cx_dev);
+	if (ret < 0)
+		dev_err(device->dev, "GPU CX release failure: %d\n", ret);
+}
+
+/* Vote the CX level of @cx; the caller orders this against the clock. */
+static int kgsl_cx_vote(struct kgsl_device *device,
+		const struct kgsl_cx_level *cx)
+{
+	struct kgsl_pwrctrl *pwr = &device->pwrctrl;
+	int ret;
+
+	if (cx->level == pwr->cx_level)
+		return 0;
+
+	/* Going down, the memory timing changes before the voltage */
+	if (cx->level < pwr->cx_level) {
+		ret = kgsl_cx_set_mem_acc(pwr, cx->mem_acc);
+		if (ret)
+			return ret;
+	}
+
+	ret = dev_pm_genpd_set_performance_state(pwr->cx_dev, cx->level);
+	if (ret)
+		return ret;
+
+	if (!pwr->cx_level) {
+		ret = pm_runtime_resume_and_get(pwr->cx_dev);
+		if (ret)
+			return ret;
+	}
+
+	/* Going up, it changes once the voltage is there */
+	if (cx->level > pwr->cx_level)
+		ret = kgsl_cx_set_mem_acc(pwr, cx->mem_acc);
+
+	pwr->cx_level = cx->level;
+	return ret;
+}
+
+static const struct kgsl_cx_level *kgsl_cx_find(struct kgsl_pwrctrl *pwr,
+		unsigned int freq)
+{
+	unsigned int i;
+
+	for (i = 0; i < pwr->num_cx_levels - 1; i++)
+		if (freq <= pwr->cx_levels[i].freq)
+			break;
+
+	return &pwr->cx_levels[i];
+}
+
+/* Set the clock of a target whose CX rail the driver has to vote for */
+static int kgsl_cx_clk_set_rate(struct kgsl_device *device,
+		unsigned int pwrlevel)
+{
+	struct kgsl_pwrctrl *pwr = &device->pwrctrl;
+	unsigned int freq = pwr->pwrlevels[pwrlevel].gpu_freq;
+	const struct kgsl_cx_level *cx = kgsl_cx_find(pwr, freq);
+	int ret;
+
+	/* The last level is XO: the GPU goes to sleep */
+	if (pwrlevel == pwr->num_pwrlevels - 1) {
+		ret = kgsl_pwrctrl_clk_set_rate(pwr->grp_clks[0], freq,
+				clocks[0]);
+		kgsl_cx_release(device);
+		return ret;
+	}
+
+	/*
+	 * A level change while the GPU sleeps must not hold the rail. The
+	 * wake-up sets the rate again, with KGSL_PWRFLAGS_CLK_ON set.
+	 */
+	if (!pwr->cx_level && !test_bit(KGSL_PWRFLAGS_CLK_ON, &pwr->power_flags))
+		return kgsl_pwrctrl_clk_set_rate(pwr->grp_clks[0], freq,
+				clocks[0]);
+
+	if (cx->level > pwr->cx_level) {
+		ret = kgsl_cx_vote(device, cx);
+		if (ret)
+			return ret;
+	}
+
+	ret = kgsl_pwrctrl_clk_set_rate(pwr->grp_clks[0], freq, clocks[0]);
+	if (ret)
+		return ret;
+
+	return kgsl_cx_vote(device, cx);
+}
+
 /**
  * kgsl_clk_set_rate() - set GPU clock rate
  * @device: Pointer to the kgsl_device struct
@@ -263,6 +377,8 @@ int kgsl_clk_set_rate(struct kgsl_device *device,
 	/* GMU scales GPU freq */
 	if (gmu_core_gpmu_isenabled(device))
 		ret = gmu_core_dcvs_set(device, pwrlevel, INVALID_DCVS_IDX);
+	else if (pwr->cx_dev)
+		ret = kgsl_cx_clk_set_rate(device, pwrlevel);
 	else
 		/* Linux clock driver scales GPU freq */
 		ret = kgsl_pwrctrl_clk_set_rate(pwr->grp_clks[0],
@@ -2416,6 +2532,67 @@ static bool pwrlevel_uses_ib(struct msm_bus_scale_pdata *bus_scale_table,
 		return false;
 }
 
+/*
+ * With both domains in the DT the driver core attaches neither. Attach GX the
+ * way the core would, following the GPU's runtime PM, and CX without a link:
+ * its vote follows the GPU clock and ends when the GPU sleeps.
+ */
+static int kgsl_cx_init(struct kgsl_device *device)
+{
+	static const char * const gx_name[] = { "gx" };
+	static const char * const cx_name[] = { "cx" };
+	static const struct dev_pm_domain_attach_data gx_data = {
+		.pd_names = gx_name,
+		.num_pd_names = 1,
+		.pd_flags = PD_FLAG_DEV_LINK_ON,
+	};
+	static const struct dev_pm_domain_attach_data cx_data = {
+		.pd_names = cx_name,
+		.num_pd_names = 1,
+		.pd_flags = PD_FLAG_NO_DEV_LINK,
+	};
+	struct device *dev = &device->pdev->dev;
+	struct kgsl_pwrctrl *pwr = &device->pwrctrl;
+	struct dev_pm_domain_list *gx, *cx;
+	unsigned int val;
+	int ret, num;
+
+	if (!of_property_present(dev->of_node, "qcom,gpu-cx-levels"))
+		return 0;
+
+	num = of_property_count_u32_elems(dev->of_node, "qcom,gpu-cx-levels");
+	if (num <= 0 || num % 3 || num / 3 > KGSL_MAX_CX_LEVELS)
+		return -EINVAL;
+
+	ret = of_property_read_u32_array(dev->of_node, "qcom,gpu-cx-levels",
+			(u32 *)pwr->cx_levels, num);
+	if (ret)
+		return ret;
+	pwr->num_cx_levels = num / 3;
+
+	pwr->mem_acc_regmap = syscon_regmap_lookup_by_phandle_args(
+			dev->of_node, "qcom,gfx-mem-acc", 1,
+			&pwr->mem_acc_offset);
+	if (IS_ERR(pwr->mem_acc_regmap))
+		return PTR_ERR(pwr->mem_acc_regmap);
+
+	ret = regmap_read(pwr->mem_acc_regmap, pwr->mem_acc_offset, &val);
+	if (ret)
+		return ret;
+
+	ret = devm_pm_domain_attach_list(dev, &gx_data, &gx);
+	if (ret < 0)
+		return ret;
+
+	ret = devm_pm_domain_attach_list(dev, &cx_data, &cx);
+	if (ret < 0)
+		return ret;
+
+	dev_info(dev, "GPU votes for CX, memory timing at boot 0x%x\n", val);
+	pwr->cx_dev = cx->pd_devs[0];
+	return 0;
+}
+
 int kgsl_pwrctrl_init(struct kgsl_device *device)
 {
 	int i, k, m, n = 0, result, freq;
@@ -2430,6 +2607,10 @@ int kgsl_pwrctrl_init(struct kgsl_device *device)
 	bus_scale_table = kgsl_get_bus_scale_table(device);
 	if (bus_scale_table == NULL)
 		return -EINVAL;
+
+	result = kgsl_cx_init(device);
+	if (result)
+		return result;
 
 	result = _get_clocks(device);
 	if (result)

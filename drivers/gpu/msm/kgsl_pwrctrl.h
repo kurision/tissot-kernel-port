@@ -189,7 +189,27 @@ struct gpu_cx_ipeak_client {
  * isense_clk_indx - index of isense clock, 0 if no isense
  * isense_clk_on_level - isense clock rate is XO rate below this level.
  * gpu_cx_ipeak_client - CX Ipeak clients used by GPU
+ * @cx_dev - virtual device that holds the CX rail vote, NULL if not described
+ * @cx_levels - CX level and memory timing by GPU clock, slowest first
+ * @num_cx_levels - number of valid entries in @cx_levels
+ * @cx_level - the current CX vote, 0 while the GPU sleeps
+ * @mem_acc_regmap - TCSR regmap with the memory timing select
+ * @mem_acc_offset - offset of the select register in @mem_acc_regmap
  */
+
+#define KGSL_MAX_CX_LEVELS 8
+
+/**
+ * struct kgsl_cx_level - CX rail needs of a range of GPU clocks
+ * @freq: highest GPU clock of the range in Hz
+ * @level: CX performance level (RPM_SMD_LEVEL_*)
+ * @mem_acc: GPU memory timing select, 1 for low and 0 for high voltage
+ */
+struct kgsl_cx_level {
+	u32 freq;
+	u32 level;
+	u32 mem_acc;
+};
 
 struct kgsl_pwrctrl {
 	int interrupt_num;
@@ -253,6 +273,12 @@ struct kgsl_pwrctrl {
 	unsigned int gpu_bimc_int_clk_freq;
 	bool gpu_bimc_interface_enabled;
 	struct gpu_cx_ipeak_client gpu_ipeak_client[2];
+	struct device *cx_dev;
+	struct kgsl_cx_level cx_levels[KGSL_MAX_CX_LEVELS];
+	unsigned int num_cx_levels;
+	u32 cx_level;
+	struct regmap *mem_acc_regmap;
+	unsigned int mem_acc_offset;
 };
 
 int kgsl_pwrctrl_init(struct kgsl_device *device);

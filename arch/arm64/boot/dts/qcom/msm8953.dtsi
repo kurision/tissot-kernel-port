@@ -1323,7 +1323,28 @@
 				      "alt_mem_iface",
 				      "rbbmtimer",
 				      "alwayson";
-			power-domains = <&gcc OXILI_GX_GDSC>;
+			/*
+			 * GX is the power switch of the GPU, CX the rail behind
+			 * it. KGSL votes the CX level itself: the switch stays on
+			 * while the GPU sleeps, the rail vote must not.
+			 */
+			power-domains = <&gcc OXILI_GX_GDSC>,
+					<&rpmpd MSM8953_VDDCX>;
+			power-domain-names = "gx", "cx";
+
+			/*
+			 * Highest clock, CX level and memory timing select of
+			 * each step, as the vendor clock and GFX LDO nodes have
+			 * them. The last entry also covers faster clocks.
+			 */
+			qcom,gpu-cx-levels =
+				<216000000 RPM_SMD_LEVEL_LOW_SVS 1>,
+				<320000000 RPM_SMD_LEVEL_SVS 1>,
+				<400000000 RPM_SMD_LEVEL_SVS_PLUS 0>,
+				<510000000 RPM_SMD_LEVEL_NOM 0>,
+				<560000000 RPM_SMD_LEVEL_NOM_PLUS 0>,
+				<650000000 RPM_SMD_LEVEL_TURBO 0>;
+			qcom,gfx-mem-acc = <&tcsr 0xd15c>;
 
 			/*
 			 * The path of the graphics master to the memory.
