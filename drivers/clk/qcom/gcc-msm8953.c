@@ -8,6 +8,7 @@
 #include <linux/platform_device.h>
 #include <linux/pm_domain.h>
 #include <linux/of.h>
+#include <linux/clk.h>
 #include <linux/clk-provider.h>
 #include <linux/regmap.h>
 #include <linux/reset-controller.h>
@@ -4223,6 +4224,7 @@ static const struct qcom_cc_desc gcc_msm8953_desc = {
 static int gcc_msm8953_probe(struct platform_device *pdev)
 {
 	struct regmap *regmap;
+	int ret;
 
 	regmap  = qcom_cc_map(pdev, &gcc_msm8953_desc);
 	if (IS_ERR(regmap))
@@ -4230,7 +4232,21 @@ static int gcc_msm8953_probe(struct platform_device *pdev)
 
 	clk_alpha_pll_configure(&gpll3_early, regmap, &gpll3_early_config);
 
-	return qcom_cc_really_probe(&pdev->dev, &gcc_msm8953_desc, regmap);
+	ret = qcom_cc_really_probe(&pdev->dev, &gcc_msm8953_desc, regmap);
+	if (ret)
+		return ret;
+
+	/*
+	 * The boot loader leaves the AHB of the CPU subsystem on GPLL0 and no
+	 * driver owns that clock, so the SoC hangs as soon as the last user of
+	 * GPLL0 turns it off. Run the bus from XO, as the vendor kernel does.
+	 */
+	ret = clk_set_rate(apss_ahb_clk_src.clkr.hw.clk, 19200000);
+	if (ret)
+		dev_warn(&pdev->dev, "failed to move the APSS AHB to XO: %d\n",
+			 ret);
+
+	return 0;
 }
 
 /*
