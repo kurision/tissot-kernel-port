@@ -66,6 +66,7 @@
 #   CLANG, CROSS_CC        the C compiler and the aarch64 cross compiler
 #   LLVM_NM                llvm-nm, for the symbol check at the end
 #   RUST_PROFILE_FLAGS     the AutoFDO flags
+#   TISSOT_OC=1            build with the CPU/GPU overclock (default: stock clocks)
 #   ACK_LK_KERNEL_LIMIT    the largest image_size the bootloader can load
 #                          (default 54001664: the DTB sits at 0x13400000)
 #   ACK_LK_HEADROOM_WARN   warn below this much headroom (default 1 MiB)
@@ -497,8 +498,20 @@ print('modules:', ' '.join(order))
 PY
 
 "${make_args[@]}" dt_binding_check DT_SCHEMA_FILES=clock/qcom,apcc-msm8953.yaml
-"${make_args[@]}" CHECK_DTBS=y qcom/msm8953-xiaomi-tissot.dtb
 BOOT="$OUT_DIR/arch/arm64/boot"
+# Stock clocks unless TISSOT_OC=1. The packagers read the DTB under its stock
+# name, so the overclocked one takes that name. Remove it first: make would
+# otherwise keep an overclocked DTB from an earlier run in a stock build.
+rm -f "$BOOT/dts/qcom/msm8953-xiaomi-tissot.dtb"
+if [ "${TISSOT_OC:-0}" = 1 ]; then
+	echo "device tree: CPU/GPU overclock"
+	"${make_args[@]}" CHECK_DTBS=y qcom/msm8953-xiaomi-tissot-oc.dtb
+	cp "$BOOT/dts/qcom/msm8953-xiaomi-tissot-oc.dtb" \
+		"$BOOT/dts/qcom/msm8953-xiaomi-tissot.dtb"
+else
+	echo "device tree: stock clocks"
+	"${make_args[@]}" CHECK_DTBS=y qcom/msm8953-xiaomi-tissot.dtb
+fi
 cat "$BOOT/Image.gz" "$BOOT/dts/qcom/msm8953-xiaomi-tissot.dtb" > "$BOOT/Image.gz-dtb"
 
 # --- the /init, rebuilt from source every time ------------------------------

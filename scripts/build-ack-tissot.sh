@@ -3,7 +3,8 @@
 #
 # Produces, in $ACK_TREE/out/arch/arm64/boot/:
 #   Image.gz          plain compressed kernel
-#   msm8953-xiaomi-tissot.dtb
+#   msm8953-xiaomi-tissot.dtb (stock clocks), or with TISSOT_OC=1
+#   msm8953-xiaomi-tissot-oc.dtb (CPU/GPU overclock)
 #   Image.gz-dtb      gzip(Image) + raw dtb appended, which is the layout the stock
 #                     ROM boot.img uses (CAF 4.19 does the same with
 #                     CONFIG_BUILD_ARM64_APPENDED_DTB_IMAGE; 6.x has no such target,
@@ -25,7 +26,7 @@ export CC="ccache clang"
 
 if [[ $# != 0 ]]; then
     echo "Usage: $0"
-    echo "Overrides: ACK_TREE, FRAGMENT, OUT_DIR, LLVM_BIN, JOBS"
+    echo "Overrides: ACK_TREE, FRAGMENT, OUT_DIR, LLVM_BIN, JOBS, TISSOT_OC=1"
     echo "Rust overrides: RUSTC, HOSTRUSTC, BINDGEN, RUST_LIB_SRC, LIBCLANG_PATH"
     if [[ ${1:-} == --help ]]; then exit 0; fi
     exit 2
@@ -130,18 +131,22 @@ if (( ${#missing[@]} )); then
 fi
 
 make "${make_args[@]}" -j"${JOBS:-$(nproc)}" Image.gz
-make "${make_args[@]}" qcom/msm8953-xiaomi-tissot.dtb
+# Stock clocks by default; TISSOT_OC=1 selects the overclocked device tree.
+dtb=msm8953-xiaomi-tissot.dtb
+if [[ ${TISSOT_OC:-0} == 1 ]]; then dtb=msm8953-xiaomi-tissot-oc.dtb; fi
+make "${make_args[@]}" "qcom/$dtb"
 
 boot=$out_dir/arch/arm64/boot
-cat "$boot/Image.gz" "$boot/dts/qcom/msm8953-xiaomi-tissot.dtb" > "$boot/Image.gz-dtb"
+echo "appending $dtb"
+cat "$boot/Image.gz" "$boot/dts/qcom/$dtb" > "$boot/Image.gz-dtb"
 
 echo
 echo "built:"
-for f in "$boot/Image.gz" "$boot/dts/qcom/msm8953-xiaomi-tissot.dtb" "$boot/Image.gz-dtb"; do
+for f in "$boot/Image.gz" "$boot/dts/qcom/$dtb" "$boot/Image.gz-dtb"; do
     printf '  %-58s %s bytes\n' "${f#$out_dir/}" "$(stat -c %s "$f")"
 done
 gunzip -c "$boot/Image.gz" | strings -a | grep -m1 'Linux version' || true
 echo
 echo "driver coverage of the built dtb:"
-"$repo_dir/scripts/ack-driver-audit.py" --dtb "$boot/dts/qcom/msm8953-xiaomi-tissot.dtb" \
+"$repo_dir/scripts/ack-driver-audit.py" --dtb "$boot/dts/qcom/$dtb" \
     --tree "$ack_tree" --config "$out_dir/.config" | tail -3

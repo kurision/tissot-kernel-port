@@ -991,7 +991,16 @@
 	 */
 	label = "kgsl-3d0";
 	qcom,id = <0>;
-	qcom,initial-pwrlevel = <0>;
+
+	/*
+	 * 320 MHz. KGSL restarts at this level on every wake from slumber;
+	 * at 650 MHz the governor rarely gets a sample window to step down
+	 * before the GPU idles again.
+	 */
+	qcom,initial-pwrlevel = <4>;
+
+	/* 400 MHz, as stock. */
+	qcom,ca-target-pwrlevel = <3>;
 	qcom,idle-timeout = <80>; /* msecs */
 
 	/*
@@ -1326,9 +1335,6 @@
 	status = "okay";
 	pll-supply = <&pm8953_l7>;
 };
-
-/* CPU/GPU overclock and undervolt tables, kept in a separate file. */
-#include "msm8953-xiaomi-tissot-oc.dtsi"
 
 &spi_6 {
 	status = "okay";

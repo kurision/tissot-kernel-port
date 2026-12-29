@@ -1,0 +1,8 @@
+// SPDX-License-Identifier: GPL-2.0-only
+/*
+ * Tissot with the CPU/GPU overclock. Opt-in: scripts/build-ack-tissot.sh
+ * appends this DTB only with TISSOT_OC=1.
+ */
+
+#include "msm8953-xiaomi-tissot.dts"
+#include "msm8953-xiaomi-tissot-oc.dtsi"

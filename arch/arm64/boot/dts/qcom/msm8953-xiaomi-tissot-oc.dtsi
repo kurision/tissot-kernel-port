@@ -159,51 +159,35 @@
 };
 
 /*
- * One OPP policy controls both cluster muxes: its cooling device is registered
- * on CPU0, so every CPU sensor must refer to CPU0, not its individual CPU node.
- *
  * Cooling states count down from the highest frequency in the 19-entry table:
  * state 8 = 2016 MHz, state 18 = 480 MHz. At 80 C, step_wise can increase
- * cooling beyond state 8; at 88 C, force state 18 until below 86 C. Preserve
- * the existing 2 C hysteresis and 100 C critical trip. The 50/100 ms polling
- * delays and 88 C threshold come from the donor's deca-cpu-max-step zone
- * (msm8953-thermal.dtsi and mi8953/tissot/oc.dtsi). Unlike CAF, generic cooling
- * uses direct state indices, not THERMAL_MAX_LIMIT-relative limits.
+ * cooling beyond state 8; at 88 C, force state 18 until below 86 C. The trips
+ * and polling delays are in msm8953-xiaomi-tissot-thermal.dtsi. Unlike CAF,
+ * generic cooling uses direct state indices, not THERMAL_MAX_LIMIT-relative
+ * limits.
  */
-#define TISSOT_CPU_COOLING(zone, alert, backstop) \
+#define TISSOT_CPU_COOLING(zone) \
 	zone { \
-		polling-delay-passive = <50>; \
-		polling-delay = <100>; \
-		trips { \
-			backstop: trip-point1 { \
-				temperature = <88000>; \
-				hysteresis = <2000>; \
-				type = "passive"; \
-			}; \
-		}; \
 		cooling-maps { \
 			map0 { \
-				trip = <&alert>; \
 				cooling-device = <&cpu0 8 THERMAL_NO_LIMIT>; \
 			}; \
 			map1 { \
-				trip = <&backstop>; \
 				cooling-device = <&cpu0 18 18>; \
 			}; \
 		}; \
 	}
 
 &{/thermal-zones} {
-	TISSOT_CPU_COOLING(tsens_tz_sensor9, cpu0_alert, cpu0_backstop);
-	TISSOT_CPU_COOLING(tsens_tz_sensor10, cpu1_alert, cpu1_backstop);
-	TISSOT_CPU_COOLING(tsens_tz_sensor11, cpu2_alert, cpu2_backstop);
-	TISSOT_CPU_COOLING(tsens_tz_sensor12, cpu3_alert, cpu3_backstop);
-	TISSOT_CPU_COOLING(tsens_tz_sensor4, cpu4_alert, cpu4_backstop);
-	TISSOT_CPU_COOLING(tsens_tz_sensor5, cpu5_alert, cpu5_backstop);
-	TISSOT_CPU_COOLING(tsens_tz_sensor6, cpu6_alert, cpu6_backstop);
-	TISSOT_CPU_COOLING(tsens_tz_sensor7, cpu7_alert, cpu7_backstop);
+	TISSOT_CPU_COOLING(tsens_tz_sensor9);
+	TISSOT_CPU_COOLING(tsens_tz_sensor10);
+	TISSOT_CPU_COOLING(tsens_tz_sensor11);
+	TISSOT_CPU_COOLING(tsens_tz_sensor12);
+	TISSOT_CPU_COOLING(tsens_tz_sensor4);
+	TISSOT_CPU_COOLING(tsens_tz_sensor5);
+	TISSOT_CPU_COOLING(tsens_tz_sensor6);
+	TISSOT_CPU_COOLING(tsens_tz_sensor7);
 };
-
 #undef TISSOT_CPU_COOLING
 
 /*
@@ -295,14 +279,8 @@
 };
 
 &gpu {
-	/*
-	 * 320 MHz. KGSL restarts at this level on every wake from slumber;
-	 * at 650 MHz the governor rarely gets a sample window to step down
-	 * before the GPU idles again.
-	 */
+	/* 320 and 400 MHz, as in the stock table: one level later here. */
 	qcom,initial-pwrlevel = <5>;
-
-	/* 400 MHz, as stock. */
 	qcom,ca-target-pwrlevel = <4>;
 
 	/* KGSL_MAX_PWRLEVELS is 10, XO included. */

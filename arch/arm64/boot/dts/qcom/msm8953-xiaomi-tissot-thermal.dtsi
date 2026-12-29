@@ -25,8 +25,8 @@
  * them: 8 and 13 belong to its VIRTUAL-CPUS sensor and 1, 2, 3 and 14 to
  * SPEAKER-CAL.
  *
- * This file must come before msm8953-xiaomi-tissot-oc.dtsi, which adds
- * its trips to these zones by path.
+ * This file must come before msm8953-xiaomi-tissot-oc.dtsi, which changes
+ * the cooling states of these zones by path.
  */
 
 #define TISSOT_TSENS_ZONE(zone, sensor, alert_label, crit_label, alert_mc, crit_mc, cdev) \
@@ -113,5 +113,50 @@
 	};
 };
 
+/*
+ * One OPP policy controls both cluster muxes: its cooling device is registered
+ * on CPU0, so every CPU sensor must refer to CPU0, not its individual CPU node.
+ *
+ * Cooling states count down from the highest of the 7 stock frequencies:
+ * state 6 = 652.8 MHz. Step down from 80 C; at 88 C, force state 6 until below
+ * 86 C. msm8953-xiaomi-tissot-oc.dtsi has other states for its longer table.
+ * The 50/100 ms polling delays and 88 C threshold come from the donor's
+ * deca-cpu-max-step zone (msm8953-thermal.dtsi and mi8953/tissot/oc.dtsi).
+ */
+#define TISSOT_CPU_COOLING(zone, alert, backstop) \
+	zone { \
+		polling-delay-passive = <50>; \
+		polling-delay = <100>; \
+		trips { \
+			backstop: trip-point1 { \
+				temperature = <88000>; \
+				hysteresis = <2000>; \
+				type = "passive"; \
+			}; \
+		}; \
+		cooling-maps { \
+			map0 { \
+				trip = <&alert>; \
+				cooling-device = <&cpu0 THERMAL_NO_LIMIT THERMAL_NO_LIMIT>; \
+			}; \
+			map1 { \
+				trip = <&backstop>; \
+				cooling-device = <&cpu0 6 6>; \
+			}; \
+		}; \
+	}
+
+&{/thermal-zones} {
+	TISSOT_CPU_COOLING(tsens_tz_sensor9, cpu0_alert, cpu0_backstop);
+	TISSOT_CPU_COOLING(tsens_tz_sensor10, cpu1_alert, cpu1_backstop);
+	TISSOT_CPU_COOLING(tsens_tz_sensor11, cpu2_alert, cpu2_backstop);
+	TISSOT_CPU_COOLING(tsens_tz_sensor12, cpu3_alert, cpu3_backstop);
+	TISSOT_CPU_COOLING(tsens_tz_sensor4, cpu4_alert, cpu4_backstop);
+	TISSOT_CPU_COOLING(tsens_tz_sensor5, cpu5_alert, cpu5_backstop);
+	TISSOT_CPU_COOLING(tsens_tz_sensor6, cpu6_alert, cpu6_backstop);
+	TISSOT_CPU_COOLING(tsens_tz_sensor7, cpu7_alert, cpu7_backstop);
+};
+
+#undef TISSOT_CPU_COOLING
 #undef TISSOT_TSENS_ZONE
 #undef TISSOT_TSENS_READOUT
