@@ -1333,6 +1333,9 @@ static void qcom_channel_state_worker(struct work_struct *work)
 	spin_unlock_irqrestore(&edge->channels_lock, flags);
 }
 
+/* The "qcom,smd-edge" number of the RPM on every SoC */
+#define SMD_EDGE_RPM	15
+
 /*
  * Parses an of_node describing an edge.
  */
@@ -1341,6 +1344,7 @@ static int qcom_smd_parse_edge(struct device *dev,
 			       struct qcom_smd_edge *edge)
 {
 	struct device_node *syscon_np;
+	unsigned long irqflags;
 	const char *key;
 	int irq;
 	int ret;
@@ -1416,8 +1420,17 @@ static int qcom_smd_parse_edge(struct device *dev,
 		goto put_node;
 	}
 
+	/*
+	 * Clocks and power domains are switched in the noirq phases of system
+	 * suspend and resume too, and each request waits for the RPM to
+	 * acknowledge it.
+	 */
+	irqflags = IRQF_TRIGGER_RISING;
+	if (edge->edge_id == SMD_EDGE_RPM)
+		irqflags |= IRQF_NO_SUSPEND;
+
 	ret = devm_request_irq(dev, irq,
-			       qcom_smd_edge_intr, IRQF_TRIGGER_RISING,
+			       qcom_smd_edge_intr, irqflags,
 			       node->name, edge);
 	if (ret) {
 		dev_err(dev, "failed to request smd irq\n");
